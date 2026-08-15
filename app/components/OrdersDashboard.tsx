@@ -913,6 +913,8 @@ export function OrdersDashboard({
         >
           <PropertyConfigManager
             active={activeTab === "config"}
+            applicationConfigured={applicationConfigured}
+            faireConnected={connectionConfigured}
             onConfigSaved={() =>
               setProductMetadataRefreshVersion((version) => version + 1)
             }

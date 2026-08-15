@@ -8,6 +8,8 @@ import type {
 
 interface PropertyConfigManagerProps {
   active: boolean;
+  applicationConfigured: boolean;
+  faireConnected: boolean;
   onConfigSaved: () => void;
 }
 
@@ -48,6 +50,8 @@ function selectorFor(config: ProductPropertyConfig): {
 
 export function PropertyConfigManager({
   active,
+  applicationConfigured,
+  faireConnected,
   onConfigSaved,
 }: PropertyConfigManagerProps) {
   const [configs, setConfigs] = useState<ProductPropertyConfig[]>([]);
@@ -58,6 +62,8 @@ export function PropertyConfigManager({
   const [notice, setNotice] = useState<Notice>(null);
 
   const loadConfigs = useCallback(async () => {
+    if (!faireConnected) return;
+
     setIsLoading(true);
     setNotice(null);
 
@@ -89,6 +95,8 @@ export function PropertyConfigManager({
         ),
       );
     } catch (caughtError) {
+      setConfigs([]);
+      setColors([]);
       setNotice({
         tone: "error",
         message:
@@ -99,23 +107,35 @@ export function PropertyConfigManager({
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [faireConnected]);
 
   useEffect(() => {
+    if (!faireConnected) {
+      const resetTimer = window.setTimeout(() => {
+        setConfigs([]);
+        setColors([]);
+        setIsLoading(false);
+        setSavingId(null);
+        setIsAddingColor(false);
+        setNotice(null);
+      }, 0);
+      return () => window.clearTimeout(resetTimer);
+    }
+
     if (!active) return;
 
     const loadTimer = window.setTimeout(() => {
       void loadConfigs();
     }, 0);
     return () => window.clearTimeout(loadTimer);
-  }, [active, loadConfigs]);
+  }, [active, faireConnected, loadConfigs]);
 
   async function saveConfig(
     event: FormEvent<HTMLFormElement>,
     config: ProductPropertyConfig,
   ) {
     event.preventDefault();
-    if (savingId) return;
+    if (!faireConnected || savingId) return;
 
     const form = new FormData(event.currentTarget);
     const update = {
@@ -146,6 +166,10 @@ export function PropertyConfigManager({
         | null;
 
       if (!response.ok || !payload?.config) {
+        if (response.status === 401 || response.status === 403) {
+          setConfigs([]);
+          setColors([]);
+        }
         throw new Error(
           payload?.error || payload?.message || "This property rule could not be saved.",
         );
@@ -177,7 +201,7 @@ export function PropertyConfigManager({
 
   async function addColor(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isAddingColor) return;
+    if (!faireConnected || isAddingColor) return;
 
     const form = event.currentTarget;
     const data = new FormData(form);
@@ -199,6 +223,10 @@ export function PropertyConfigManager({
         | { color?: ProductColorOption; error?: string; message?: string }
         | null;
       if (!response.ok || !payload?.color) {
+        if (response.status === 401 || response.status === 403) {
+          setConfigs([]);
+          setColors([]);
+        }
         throw new Error(
           payload?.error || payload?.message || "The color could not be added.",
         );
@@ -226,6 +254,42 @@ export function PropertyConfigManager({
     } finally {
       setIsAddingColor(false);
     }
+  }
+
+  if (!faireConnected) {
+    return (
+      <section className="config-section" aria-labelledby="config-heading">
+        <div className="product-data-intro config-intro">
+          <div>
+            <span className="section-kicker">Faire authorization required</span>
+            <h2 id="config-heading">Property configuration</h2>
+            <p>
+              Configuration is available only after Faire authorization. No saved
+              rules or colors are loaded before the connection is established.
+            </p>
+          </div>
+        </div>
+
+        <div className="config-card">
+          <div className="product-data-empty">
+            <span aria-hidden="true">◇</span>
+            <h3>Connect Faire to manage configuration.</h3>
+            <p>
+              Authorize Faire before viewing or updating production rules and colors.
+            </p>
+            {applicationConfigured ? (
+              <a className="secondary-button" href="/api/faire/oauth/start">
+                Connect Faire
+              </a>
+            ) : (
+              <button className="secondary-button" type="button" disabled>
+                Add app credentials
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    );
   }
 
   return (

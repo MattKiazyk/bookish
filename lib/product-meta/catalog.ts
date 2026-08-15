@@ -1,6 +1,7 @@
 import {
   FaireImportError,
   fetchFaireProducts,
+  verifyFaireAuthorization,
 } from "@/lib/faire/client";
 import { readFaireAccessTokenFromCookieHeader } from "@/lib/faire/oauth";
 import {
@@ -35,10 +36,7 @@ export async function loadCurrentFaireProductCatalog(
   request: Request,
   options: LoadCurrentFaireProductCatalogOptions = {},
 ): Promise<CurrentFaireProductCatalog> {
-  const oauthAccessToken = await readFaireAccessTokenFromCookieHeader(
-    request.headers.get("Cookie"),
-  );
-  const feed = await fetchFaireProducts(oauthAccessToken);
+  const feed = await loadCurrentFaireProductFeed(request);
 
   if (
     options.requiredProductId &&
@@ -64,6 +62,28 @@ export async function loadCurrentFaireProductCatalog(
   ]);
 
   return { colors, feed, products };
+}
+
+/**
+ * Verifies the request's Faire authorization by loading the current feed.
+ * Call this before importing or querying any protected database store.
+ */
+export async function loadCurrentFaireProductFeed(
+  request: Request,
+): Promise<FaireProductsResponse> {
+  const oauthAccessToken = await readFaireAccessTokenFromCookieHeader(
+    request.headers.get("Cookie"),
+  );
+  return fetchFaireProducts(oauthAccessToken);
+}
+
+export async function verifyFaireRequestAuthorization(
+  request: Request,
+): Promise<void> {
+  const oauthAccessToken = await readFaireAccessTokenFromCookieHeader(
+    request.headers.get("Cookie"),
+  );
+  await verifyFaireAuthorization(oauthAccessToken);
 }
 
 export function findFaireProductSource(

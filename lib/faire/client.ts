@@ -505,3 +505,23 @@ export async function fetchFaireProducts(
     loadedAt: new Date().toISOString(),
   };
 }
+
+/**
+ * Confirms that the configured credentials can access Faire products without
+ * loading or persisting the catalog. This is used to protect metadata-only
+ * resources such as production configuration.
+ */
+export async function verifyFaireAuthorization(
+  oauthAccessTokenOverride: string | null = null,
+): Promise<void> {
+  const configuration = readFaireConfiguration(
+    oauthAccessTokenOverride,
+    "products",
+  );
+  const response = await fetchFairePage(
+    new URL(`${configuration.baseUrl}/products`),
+    configuration,
+    "products",
+  );
+  await response.body?.cancel();
+}

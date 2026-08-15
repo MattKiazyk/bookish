@@ -5,6 +5,11 @@ import {
   GET as getProductMetadata,
   PATCH as patchProductMetadata,
 } from "../app/api/products/meta/route.ts";
+import {
+  GET as getProductConfig,
+  PATCH as patchProductConfig,
+  POST as createProductColor,
+} from "../app/api/products/config/route.ts";
 import { GET as exportProductMetadata } from "../app/api/products/meta/export/route.ts";
 import { POST as importProductMetadata } from "../app/api/products/meta/import/route.ts";
 import { POST as syncProductMetadata } from "../app/api/products/meta/sync/route.ts";
@@ -49,7 +54,7 @@ async function assertFaireNotConnected(label, response) {
   assert.equal(body.code, "FAIRE_NOT_CONNECTED", label);
 }
 
-test("product-data routes stop at Faire authorization before fetch or database access", async () => {
+test("product and config routes stop at Faire authorization before fetch or database access", async () => {
   await withProcessEnvironment(disconnectedEnvironment, async () => {
     const originalFetch = globalThis.fetch;
     let fetchCalls = 0;
@@ -69,6 +74,12 @@ test("product-data routes stop at Faire authorization before fetch or database a
         products: [],
         configs: [],
         colors: [],
+      };
+      const validConfigPatch = {
+        id: "subtype-street-material-acrylic",
+        maxStand: 30,
+        maxBacking: 18,
+        maxWords: 20,
       };
       const responses = [
         [
@@ -121,6 +132,42 @@ test("product-data routes stop at Faire authorization before fetch or database a
           await exportProductMetadata(
             new Request(`${origin}/api/products/meta/export`, {
               headers: { accept: "application/json" },
+            }),
+          ),
+        ],
+        [
+          "GET /api/products/config",
+          await getProductConfig(
+            new Request(`${origin}/api/products/config`, {
+              headers: { accept: "application/json" },
+            }),
+          ),
+        ],
+        [
+          "POST /api/products/config",
+          await createProductColor(
+            new Request(`${origin}/api/products/config`, {
+              method: "POST",
+              headers: {
+                accept: "application/json",
+                "content-type": "application/json",
+                origin,
+              },
+              body: JSON.stringify({ name: "Blue" }),
+            }),
+          ),
+        ],
+        [
+          "PATCH /api/products/config",
+          await patchProductConfig(
+            new Request(`${origin}/api/products/config`, {
+              method: "PATCH",
+              headers: {
+                accept: "application/json",
+                "content-type": "application/json",
+                origin,
+              },
+              body: JSON.stringify(validConfigPatch),
             }),
           ),
         ],

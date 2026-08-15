@@ -6,7 +6,7 @@ BookishBirdCo is a Next.js Faire brand-order workspace. It loads orders and the 
 
 The app is built for Vercel with the standard Next.js App Router. Product metadata is stored through the standard PostgreSQL driver, which works with both local Postgres and a managed Neon database; orders and Faire credentials are never written to that database. Faire remains authoritative for catalog membership and the read-only product fields shown by the app.
 
-After an authorized Faire product load (or the first Config request), the app creates its three tables if they do not exist and inserts the checked-in metadata, property-rule, and color seeds. Seeded or stale database rows never create catalog products: they are used only when their product IDs are present in the current Faire response. Initialization is idempotent, so a brand-new database only needs a valid `DATABASE_URL`; no D1 migration or data conversion is required.
+After an authorized Faire product load (or the first authorized Config request), the app creates its three tables if they do not exist and inserts the checked-in metadata, property-rule, and color seeds. Seeded or stale database rows never create catalog products: they are used only when their product IDs are present in the current Faire response. Initialization is idempotent, so a brand-new database only needs a valid `DATABASE_URL`; no D1 migration or data conversion is required.
 
 ## Local setup
 
@@ -58,13 +58,13 @@ npm run deploy:production
 
 The login command prints a Vercel device URL instead of opening the default browser automatically. Open that URL in a clean browser session, sign in specifically as `mattkiazyk-3452`, confirm the account before approving, and then run `npm run vercel:whoami`. The login and link steps are needed once per checkout. Preview and production commands are pinned to Vercel CLI 59.1.3 and explicitly scoped to the BookishBirdCo team and project.
 
-Add a Postgres integration such as [Neon from the Vercel Marketplace](https://vercel.com/marketplace/neon), then add the Faire variables from `.env.example` to the Vercel project. For OAuth, production must use `FAIRE_OAUTH_REDIRECT_URL=https://tracking.bookishbirdco.com/api/faire/oauth/callback`. The first authorized visit to Products, or the first visit to Config, creates and seeds the clean database automatically.
+Add a Postgres integration such as [Neon from the Vercel Marketplace](https://vercel.com/marketplace/neon), then add the Faire variables from `.env.example` to the Vercel project. For OAuth, production must use `FAIRE_OAUTH_REDIRECT_URL=https://tracking.bookishbirdco.com/api/faire/oauth/callback`. The first authorized visit to Products or Config creates and seeds the clean database automatically.
 
 Vercel no longer offers a separate first-party Vercel Postgres product; new Postgres databases are connected through Marketplace providers. A pooled Neon `DATABASE_URL` works with the same driver used for local development.
 
 ## Product metadata and portability
 
-Faire-owned product ID, name, status, type, and first catalog image come from a fresh authorized Faire response and remain read-only. PostgreSQL can enrich a matching Faire product with BookishBirdCo fields—subtype, material, stand, sticker, backing, and the optional stand/backing/words colors—but database-only products are never returned. Production limits are controlled centrally in Config and resolved by subtype or product type plus material. The shared component-color list is also managed in Config and starts with White and Red.
+Faire-owned product ID, name, status, type, and first catalog image come from a fresh authorized Faire response and remain read-only. PostgreSQL can enrich a matching Faire product with BookishBirdCo fields—subtype, material, stand, sticker, backing, and the optional stand/backing/words colors—but database-only products are never returned. Production limits are controlled centrally in Config and resolved by subtype or product type plus material. The shared component-color list is also managed in Config and starts with White and Red. Config rules and colors are neither loaded nor mutable until Faire authorization succeeds.
 
 On the Orders tab, each order card totals stands, backings, and words by color. Every configured component contributes the ordered product quantity, including words, so five units of a product configured with a words color appears as five words.
 

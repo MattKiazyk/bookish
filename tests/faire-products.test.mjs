@@ -4,6 +4,7 @@ import test from "node:test";
 import { GET as loadProducts } from "../app/api/faire/products/route.ts";
 import { GET as startOauth } from "../app/api/faire/oauth/start/route.ts";
 import { GET as finishOauth } from "../app/api/faire/oauth/callback/route.ts";
+import { verifyFaireAuthorization } from "../lib/faire/client.ts";
 
 async function request(path, init = {}) {
   const request = new Request(`http://localhost${path}`, init);
@@ -162,6 +163,31 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
         );
         assert.equal(outbound.headers.get("X-FAIRE-APP-CREDENTIALS"), null);
       }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+test("verifies Faire authorization with one product request", async () => {
+  await withProcessEnvironment(apiTokenEnvironment, async () => {
+    const originalFetch = globalThis.fetch;
+    let requestCount = 0;
+    let outboundHeaders = null;
+
+    globalThis.fetch = async (_input, init = {}) => {
+      requestCount += 1;
+      outboundHeaders = new Headers(init.headers);
+      return Response.json({ products: [], next_cursor: "unused-next-page" });
+    };
+
+    try {
+      await verifyFaireAuthorization();
+      assert.equal(requestCount, 1);
+      assert.equal(
+        outboundHeaders?.get("X-FAIRE-ACCESS-TOKEN"),
+        "faire_product_api_token",
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }
