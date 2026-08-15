@@ -314,7 +314,7 @@ test("cookie verification ignores configured API and environment OAuth tokens in
   );
 });
 
-test("production and test refuse environment tokens for manual-order OAuth", async () => {
+test("production and test refuse environment tokens for manual-order authorization", async () => {
   for (const nodeEnvironment of ["production", "test"]) {
     await withProcessEnvironment(
       { ...serverTokenEnvironment, NODE_ENV: nodeEnvironment },
@@ -327,7 +327,9 @@ test("production and test refuse environment tokens for manual-order OAuth", asy
         };
 
         try {
-          const request = new Request(`${origin}/api/manual-orders`);
+          const request = new Request(
+            "http://localhost:3000/api/manual-orders",
+          );
           await assert.rejects(
             () => verifyFaireOAuthRequestAuthorization(request),
             (error) =>
@@ -352,12 +354,12 @@ test("production and test refuse environment tokens for manual-order OAuth", asy
   }
 });
 
-test("development uses only FAIRE_OAUTH_ACCESS_TOKEN as the no-cookie fallback", async () => {
+test("development uses FAIRE_ACCESS_TOKEN as the no-cookie fallback on loopback URLs", async () => {
   await withProcessEnvironment(
     {
       ...serverTokenEnvironment,
       NODE_ENV: "development",
-      FAIRE_OAUTH_ACCESS_TOKEN: "development_oauth_token",
+      FAIRE_ACCESS_TOKEN: "development_api_token",
     },
     async () => {
       const originalFetch = globalThis.fetch;
@@ -377,18 +379,25 @@ test("development uses only FAIRE_OAUTH_ACCESS_TOKEN as the no-cookie fallback",
       };
 
       try {
-        const request = new Request("http://localhost:3000/api/manual-orders");
-        await verifyFaireOAuthRequestAuthorization(request);
-        const feed = await loadCurrentFaireOAuthProductFeed(request);
+        for (const requestUrl of [
+          "http://localhost:3000/api/manual-orders",
+          "http://127.0.0.1:3000/api/manual-orders",
+          "http://[::1]:3000/api/manual-orders",
+        ]) {
+          const request = new Request(requestUrl);
+          await verifyFaireOAuthRequestAuthorization(request);
+          const feed = await loadCurrentFaireOAuthProductFeed(request);
+          assert.equal(feed.products[0]?.productId, "p_development");
+        }
 
-        assert.equal(feed.products[0]?.productId, "p_development");
-        assert.equal(outboundHeaders.length, 2);
+        assert.equal(outboundHeaders.length, 6);
         for (const headers of outboundHeaders) {
           assert.equal(
-            headers.get("X-FAIRE-OAUTH-ACCESS-TOKEN"),
-            "development_oauth_token",
+            headers.get("X-FAIRE-ACCESS-TOKEN"),
+            "development_api_token",
           );
-          assert.equal(headers.get("X-FAIRE-ACCESS-TOKEN"), null);
+          assert.equal(headers.get("X-FAIRE-OAUTH-ACCESS-TOKEN"), null);
+          assert.equal(headers.get("X-FAIRE-APP-CREDENTIALS"), null);
         }
       } finally {
         globalThis.fetch = originalFetch;
@@ -397,12 +406,13 @@ test("development uses only FAIRE_OAUTH_ACCESS_TOKEN as the no-cookie fallback",
   );
 });
 
-test("development never falls back to FAIRE_ACCESS_TOKEN", async () => {
+test("development does not use FAIRE_OAUTH_ACCESS_TOKEN as the fallback", async () => {
   await withProcessEnvironment(
     {
       ...serverTokenEnvironment,
       NODE_ENV: "development",
-      FAIRE_OAUTH_ACCESS_TOKEN: null,
+      FAIRE_ACCESS_TOKEN: null,
+      FAIRE_OAUTH_ACCESS_TOKEN: "environment_oauth_token_must_not_authorize",
     },
     async () => {
       const originalFetch = globalThis.fetch;
@@ -429,12 +439,12 @@ test("development never falls back to FAIRE_ACCESS_TOKEN", async () => {
   );
 });
 
-test("development does not replace a malformed OAuth cookie with the environment token", async () => {
+test("development does not replace a malformed OAuth cookie with the API token", async () => {
   await withProcessEnvironment(
     {
       ...serverTokenEnvironment,
       NODE_ENV: "development",
-      FAIRE_OAUTH_ACCESS_TOKEN: "development_fallback_token",
+      FAIRE_ACCESS_TOKEN: "development_fallback_token",
     },
     async () => {
       const originalFetch = globalThis.fetch;
@@ -465,12 +475,12 @@ test("development does not replace a malformed OAuth cookie with the environment
   );
 });
 
-test("development does not replace a rejected browser OAuth cookie with the environment token", async () => {
+test("development does not replace a rejected browser OAuth cookie with the API token", async () => {
   await withProcessEnvironment(
     {
       ...serverTokenEnvironment,
       NODE_ENV: "development",
-      FAIRE_OAUTH_ACCESS_TOKEN: "development_fallback_token",
+      FAIRE_ACCESS_TOKEN: "development_fallback_token",
     },
     async () => {
       const cookie = (
@@ -513,7 +523,7 @@ test("development fallback is limited to loopback requests", async () => {
     {
       ...serverTokenEnvironment,
       NODE_ENV: "development",
-      FAIRE_OAUTH_ACCESS_TOKEN: "development_fallback_token",
+      FAIRE_ACCESS_TOKEN: "development_fallback_token",
     },
     async () => {
       const originalFetch = globalThis.fetch;

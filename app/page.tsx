@@ -20,25 +20,45 @@ const oauthErrorMessages: Record<string, string> = {
     "Faire could not finish the connection. Check the callback URL and try again.",
 };
 
-function isLoopbackRequestHost(requestHeaders: Headers): boolean {
+function requestUrlFromHeaders(requestHeaders: Headers): URL {
   const forwardedHost = requestHeaders
     .get("x-forwarded-host")
     ?.split(",")[0]
     ?.trim();
   const host = forwardedHost || requestHeaders.get("host");
-  if (!host) return false;
+  if (!host) return new URL("https://invalid.local/");
 
   try {
+    const forwardedProtocol = requestHeaders
+      .get("x-forwarded-proto")
+      ?.split(",")[0]
+      ?.trim();
     const hostname = new URL(`http://${host}`).hostname.toLowerCase();
-    return (
+    const loopback =
       hostname === "localhost" ||
       hostname === "127.0.0.1" ||
       hostname === "[::1]" ||
-      hostname === "::1"
-    );
+      hostname === "::1";
+    const protocol =
+      forwardedProtocol === "http" || forwardedProtocol === "https"
+        ? forwardedProtocol
+        : loopback
+          ? "http"
+          : "https";
+    return new URL("/", `${protocol}://${host}`);
   } catch {
-    return false;
+    return new URL("https://invalid.local/");
   }
+}
+
+function isLoopbackUrl(url: URL): boolean {
+  const hostname = url.hostname.toLowerCase();
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1"
+  );
 }
 
 export default async function Home({ searchParams }: HomeProps) {
@@ -47,6 +67,7 @@ export default async function Home({ searchParams }: HomeProps) {
       process.env.FAIRE_APPLICATION_SECRET?.trim(),
   );
   const requestHeaders = await headers();
+  const authorizationRequestUrl = requestUrlFromHeaders(requestHeaders);
   const cookieAccessToken = await readFaireAccessTokenFromCookieHeader(
     requestHeaders.get("cookie"),
   );
@@ -81,8 +102,8 @@ export default async function Home({ searchParams }: HomeProps) {
   let manualOrdersAuthorized = false;
   const developmentManualOrderFallbackConfigured = Boolean(
     process.env.NODE_ENV === "development" &&
-      environmentAccessToken &&
-      isLoopbackRequestHost(requestHeaders),
+      apiAccessToken &&
+      isLoopbackUrl(authorizationRequestUrl),
   );
 
   if (cookieAccessToken || developmentManualOrderFallbackConfigured) {
@@ -92,19 +113,19 @@ export default async function Home({ searchParams }: HomeProps) {
 
     try {
       await verifyFaireOAuthRequestAuthorization(
-        new Request("http://localhost/", { headers: authorizationHeaders }),
+        new Request(authorizationRequestUrl, { headers: authorizationHeaders }),
       );
       manualOrdersAuthorized = true;
     } catch {
       // A credential candidate is not enough to expose persisted manual orders.
       // Faire must confirm it on every server-rendered list load. Production and
-      // test accept only a browser OAuth cookie; development may use the explicit
-      // OAuth environment-token fallback implemented by the catalog helper.
+      // test accept only a browser OAuth cookie; loopback development may use
+      // the server API-token fallback implemented by the catalog helper.
     }
   }
 
   if (manualOrdersAuthorized) {
-    // Keep this import after live OAuth verification so an unauthorized request
+    // Keep this import after live Faire authorization so an unauthorized request
     // cannot initialize or query the manual-order database store.
     const { listManualOrders } = await import("@/lib/manual-orders/store");
     initialManualOrders = await listManualOrders();

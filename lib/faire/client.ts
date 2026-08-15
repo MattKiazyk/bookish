@@ -28,7 +28,7 @@ interface FaireConfiguration {
   maxPages: number;
 }
 
-type FaireAuthenticationMode = "configured" | "oauth_cookie";
+type FaireAuthenticationMode = "api_token" | "configured" | "oauth_cookie";
 
 let importInProgress = false;
 
@@ -120,6 +120,18 @@ function readFaireConfiguration(
       "X-FAIRE-APP-CREDENTIALS": encodeBase64Utf8(
         `${applicationId}:${applicationSecret}`,
       ),
+    };
+  } else if (authenticationMode === "api_token") {
+    const apiAccessToken = readOptionalApiAccessToken();
+    if (!apiAccessToken) {
+      throw new FaireImportError(
+        "FAIRE_NOT_CONNECTED",
+        "Add a Faire API token before accessing manual orders in local development.",
+        401,
+      );
+    }
+    authenticationHeaders = {
+      "X-FAIRE-ACCESS-TOKEN": apiAccessToken,
     };
   } else {
     const apiAccessToken = readOptionalApiAccessToken();
@@ -554,6 +566,13 @@ export async function fetchFaireProductsWithOAuth(
   return runFaireProductFetch(oauthAccessToken, "oauth_cookie");
 }
 
+/** Loads products using only the configured brand-portal API token. */
+export async function fetchFaireProductsWithApiToken(): Promise<
+  FaireProductsResponse
+> {
+  return runFaireProductFetch(null, "api_token");
+}
+
 /**
  * Confirms that the configured credentials can access Faire products without
  * loading or persisting the catalog. This is used to protect metadata-only
@@ -586,6 +605,17 @@ export async function verifyFaireOAuthAuthorization(
     "products",
     "oauth_cookie",
   );
+  const response = await fetchFairePage(
+    new URL(`${configuration.baseUrl}/products`),
+    configuration,
+    "products",
+  );
+  await response.body?.cancel();
+}
+
+/** Verifies only the configured brand-portal API token. */
+export async function verifyFaireApiTokenAuthorization(): Promise<void> {
+  const configuration = readFaireConfiguration(null, "products", "api_token");
   const response = await fetchFairePage(
     new URL(`${configuration.baseUrl}/products`),
     configuration,

@@ -1,7 +1,9 @@
 import {
   FaireImportError,
   fetchFaireProducts,
+  fetchFaireProductsWithApiToken,
   fetchFaireProductsWithOAuth,
+  verifyFaireApiTokenAuthorization,
   verifyFaireAuthorization,
   verifyFaireOAuthAuthorization,
 } from "@/lib/faire/client";
@@ -46,28 +48,31 @@ function isLoopbackRequest(request: Request): boolean {
   }
 }
 
-function developmentManualOrderOAuthAccessToken(
-  request: Request,
-): string | null {
+function hasDevelopmentManualOrderApiAccess(request: Request): boolean {
   if (process.env.NODE_ENV !== "development" || !isLoopbackRequest(request)) {
-    return null;
+    return false;
   }
-  return process.env.FAIRE_OAUTH_ACCESS_TOKEN?.trim() || null;
+  return Boolean(process.env.FAIRE_ACCESS_TOKEN?.trim());
 }
 
-async function withManualOrderOAuthAccessToken<T>(
+async function withManualOrderAuthorization<T>(
   request: Request,
-  operation: (accessToken: string | null) => Promise<T>,
+  oauthOperation: (accessToken: string | null) => Promise<T>,
+  developmentApiOperation: () => Promise<T>,
 ): Promise<T> {
   const cookieHeader = request.headers.get("Cookie");
   if (hasFaireAccessTokenCookie(cookieHeader)) {
     const cookieAccessToken = await readFaireAccessTokenFromCookieHeader(
       cookieHeader,
     );
-    return operation(cookieAccessToken);
+    return oauthOperation(cookieAccessToken);
   }
 
-  return operation(developmentManualOrderOAuthAccessToken(request));
+  if (hasDevelopmentManualOrderApiAccess(request)) {
+    return developmentApiOperation();
+  }
+
+  return oauthOperation(null);
 }
 
 async function enrichCurrentFaireProductCatalog(
@@ -115,10 +120,9 @@ export async function loadCurrentFaireProductCatalog(
 
 /**
  * Loads and persists the current Faire catalog using the encrypted OAuth
- * cookie on this request. Local loopback development may fall back to the
- * explicit OAuth environment token when no OAuth cookie is present. Production
- * and test remain cookie-only, and the Faire API token is never accepted for
- * manual-order authorization.
+ * cookie on this request. Local loopback development may use the configured
+ * Faire API token when no OAuth cookie is present. Production and test remain
+ * cookie-only.
  */
 export async function loadCurrentFaireOAuthProductCatalog(
   request: Request,
@@ -131,8 +135,10 @@ export async function loadCurrentFaireOAuthProductCatalog(
 export async function loadCurrentFaireOAuthProductFeed(
   request: Request,
 ): Promise<FaireProductsResponse> {
-  return withManualOrderOAuthAccessToken(request, (accessToken) =>
-    fetchFaireProductsWithOAuth(accessToken),
+  return withManualOrderAuthorization(
+    request,
+    (accessToken) => fetchFaireProductsWithOAuth(accessToken),
+    () => fetchFaireProductsWithApiToken(),
   );
 }
 
@@ -160,15 +166,16 @@ export async function verifyFaireRequestAuthorization(
 
 /**
  * Verifies manual-order authorization with Faire. Local loopback development
- * may fall back to FAIRE_OAUTH_ACCESS_TOKEN only when no OAuth cookie is
- * present. Production and test remain cookie-only. FAIRE_ACCESS_TOKEN is never
- * accepted here.
+ * may use FAIRE_ACCESS_TOKEN only when no OAuth cookie is present. Production
+ * and test remain cookie-only.
  */
 export async function verifyFaireOAuthRequestAuthorization(
   request: Request,
 ): Promise<void> {
-  await withManualOrderOAuthAccessToken(request, (accessToken) =>
-    verifyFaireOAuthAuthorization(accessToken),
+  await withManualOrderAuthorization(
+    request,
+    (accessToken) => verifyFaireOAuthAuthorization(accessToken),
+    () => verifyFaireApiTokenAuthorization(),
   );
 }
 

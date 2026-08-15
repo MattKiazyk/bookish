@@ -42,7 +42,7 @@ If Faire cannot complete OAuth, a brand can generate an API key from **Settings 
 FAIRE_ACCESS_TOKEN=your_brand_portal_api_key
 ```
 
-This mode uses `X-FAIRE-ACCESS-TOKEN`, needs no callback, and takes precedence while configured. Keep it server-only.
+This mode uses `X-FAIRE-ACCESS-TOKEN`, needs no callback, and takes precedence while configured. Under `npm run dev`, it also authorizes manual orders without browser OAuth. The development server is bound to `127.0.0.1` so this bypass is not exposed to the local network. Keep the token server-only.
 
 ## Deploy to Vercel
 
@@ -74,7 +74,7 @@ The Orders tab also lists manual orders saved in PostgreSQL. Select **New order*
 
 Customer name and order date are required, while the PO number is optional. A new order can be saved as a draft with no product lines or created in Processing with at least one line. Saved manual orders can be reopened to update their fields, products, quantities, and status, or deleted entirely. Product names, images, and production metadata always come from the latest stored Faire product record rather than an order-time snapshot.
 
-Manual-order pages and APIs require a valid Faire OAuth cookie in production. During local `next dev` use on a loopback URL, `FAIRE_OAUTH_ACCESS_TOKEN` may authorize manual orders when no browser OAuth cookie is present; `FAIRE_ACCESS_TOKEN` is never accepted for this purpose. Manual orders are shared by everyone who signs in to the deployment through Faire OAuth. Drafts are visible in the order list but excluded from unshipped production totals; the status and source filters can be combined to isolate manual records.
+Manual-order pages and APIs require a valid Faire OAuth cookie in production. During local `next dev` use on a loopback URL, `FAIRE_ACCESS_TOKEN` may authorize manual orders when no browser OAuth cookie is present. Manual orders are shared by everyone who signs in to the deployment through Faire OAuth. Drafts are visible in the order list but excluded from unshipped production totals; the status and source filters can be combined to isolate manual records.
 
 The checked-in seed contains metadata for 195 Faire product IDs, including the spreadsheet-derived `street` subtype assignments, plus the four initial Config rules. Only IDs present in the current Faire catalog are displayed, and their custom metadata is preserved when Faire source fields refresh.
 
@@ -82,8 +82,8 @@ Use **Export metadata** to make a portable backup and **Import metadata** to mer
 
 ## Optional environment settings
 
-- `FAIRE_ACCESS_TOKEN` uses a brand-portal API key instead of OAuth.
-- `FAIRE_OAUTH_ACCESS_TOKEN` skips the Connect Faire flow when you already have an OAuth token and can authorize manual orders only during loopback `next dev` use.
+- `FAIRE_ACCESS_TOKEN` uses a brand-portal API key instead of OAuth and authorizes manual orders only during loopback development.
+- `FAIRE_OAUTH_ACCESS_TOKEN` skips the Connect Faire flow when you already have an OAuth token.
 - `FAIRE_OAUTH_COOKIE_KEY` supplies a dedicated high-entropy key for OAuth-cookie encryption. When omitted, the app derives a domain-separated key from the application secret.
 - `FAIRE_IMPORT_MAX_PAGES` limits the cursor pages processed by one import; the default is 100.
 - `FAIRE_API_BASE_URL` defaults to `https://www.faire.com/external-api/v2`.
@@ -102,7 +102,7 @@ Official references:
 
 ## Commands
 
-- `npm run dev` — start the Next.js development server
+- `npm run dev` — start the Next.js development server on `127.0.0.1`
 - `npm run build` — create a Vercel-compatible production build
 - `npm run start` — run the production build locally
 - `npm test` — build and run the verification suite
