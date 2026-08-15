@@ -1,9 +1,15 @@
 import type {
+  ProductColorOption,
   ProductMetadata,
   ProductPropertyConfig,
 } from "./types";
 
 const SEEDED_AT = "2026-08-15T00:00:00.000Z";
+
+export const SEEDED_PRODUCT_COLORS: ProductColorOption[] = [
+  { id: "white", name: "White", createdAt: SEEDED_AT },
+  { id: "red", name: "Red", createdAt: SEEDED_AT },
+];
 
 export const SEEDED_PRODUCT_PROPERTY_CONFIGS: ProductPropertyConfig[] = [
   {

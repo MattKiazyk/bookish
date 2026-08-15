@@ -6,7 +6,7 @@ BookishBirdCo is a Next.js Faire brand-order workspace. It loads orders live fro
 
 The app is built for Vercel with the standard Next.js App Router. Product metadata is stored through the standard PostgreSQL driver, which works with both local Postgres and a managed Neon database; orders and Faire credentials are never written to that database.
 
-On the first product request, the app creates its two tables if they do not exist and inserts the checked-in product and property-rule seeds. The initialization is idempotent, so a brand-new database only needs a valid `DATABASE_URL`; no D1 migration or data conversion is required.
+On the first product request, the app creates its three tables if they do not exist and inserts the checked-in product, property-rule, and color seeds. The initialization is idempotent, so a brand-new database only needs a valid `DATABASE_URL`; no D1 migration or data conversion is required.
 
 ## Local setup
 
@@ -55,11 +55,13 @@ Vercel no longer offers a separate first-party Vercel Postgres product; new Post
 
 ## Product metadata and portability
 
-Faire-owned product ID, name, status, and type are refreshed from Faire and remain read-only. BookishBirdCo fields—subtype, material, stand, sticker, and backing—are editable. Production limits are controlled centrally in Config and resolved by subtype or product type plus material.
+Faire-owned product ID, name, status, type, and first catalog image are refreshed from Faire and remain read-only. The image is stored as a URL and shown in the Products list and order details. BookishBirdCo fields—subtype, material, stand, sticker, backing, and the optional stand/backing/words colors—are editable. Production limits are controlled centrally in Config and resolved by subtype or product type plus material. The shared component-color list is also managed in Config and starts with White and Red.
+
+On the Orders tab, each order card totals stands, backings, and words by color. Every configured component contributes the ordered product quantity, including words, so five units of a product configured with a words color appears as five words.
 
 The checked-in seed contains 195 products, including the spreadsheet-derived `street` subtype assignments, plus the four initial Config rules. Existing custom metadata is preserved when Faire source fields refresh.
 
-Use **Export JSON** to make a portable backup and **Import JSON** to merge it into another deployment. Exports contain product metadata and Config rules only—never orders, connection strings, or Faire credentials. Version 1 and version 2 exports remain importable.
+Use **Export JSON** to make a portable backup and **Import JSON** to merge it into another deployment. Exports contain product metadata, Config rules, and the shared color list only—never orders, connection strings, or Faire credentials. Version 1 and version 2 exports remain importable.
 
 ## Optional environment settings
 

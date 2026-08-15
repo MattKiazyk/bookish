@@ -13,10 +13,15 @@ import {
 
 export async function GET(): Promise<Response> {
   try {
-    const { listProductMetadata } = await import("@/lib/product-meta/store");
-    const products = await listProductMetadata();
+    const { listProductColors, listProductMetadata } = await import(
+      "@/lib/product-meta/store"
+    );
+    const [products, colors] = await Promise.all([
+      listProductMetadata(),
+      listProductColors(),
+    ]);
     return Response.json(
-      { products },
+      { products, colors },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {

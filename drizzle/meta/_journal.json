@@ -8,6 +8,20 @@
       "when": 1786775221479,
       "tag": "0000_charming_the_leader",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1786801474139,
+      "tag": "0001_nice_thaddeus_ross",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1786802639087,
+      "tag": "0002_overrated_maestro",
+      "breakpoints": true
     }
   ]
 }

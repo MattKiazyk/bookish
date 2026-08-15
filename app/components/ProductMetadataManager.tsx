@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import {
   type ChangeEvent,
   type FormEvent,
@@ -9,7 +10,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
+  ProductColorOption,
   ProductMetadata,
   ProductMetadataPatch,
 } from "@/lib/product-meta/types";
@@ -19,12 +22,15 @@ interface ProductMetadataManagerProps {
   active: boolean;
   faireConnected: boolean;
   refreshVersion: number;
+  requestedProductId?: string | null;
   onProductsChange: (products: ProductMetadata[]) => void;
   onLoadStateChange?: (state: "loading" | "ready" | "error") => void;
+  onRequestedProductHandled?: () => void;
 }
 
 type Notice = { tone: "success" | "error"; message: string } | null;
 type PropertyChip = { key: string; label: string; disabled?: boolean };
+const ADD_COLOR_VALUE = "__add_new_color__";
 
 function normalizeProducts(products: ProductMetadata[]): ProductMetadata[] {
   return [...products].sort((left, right) =>
@@ -32,6 +38,184 @@ function normalizeProducts(products: ProductMetadata[]): ProductMetadata[] {
       numeric: true,
       sensitivity: "base",
     }),
+  );
+}
+
+function normalizeColors(colors: ProductColorOption[]): ProductColorOption[] {
+  return [...colors].sort((left, right) =>
+    left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
+  );
+}
+
+interface QuickColorSelectProps {
+  colors: ProductColorOption[];
+  label: string;
+  name: "standColor" | "backingColor" | "wordsColor";
+  value: string | null;
+  onColorAdded: (color: ProductColorOption) => void;
+}
+
+function QuickColorSelect({
+  colors,
+  label,
+  name,
+  value,
+  onColorAdded,
+}: QuickColorSelectProps) {
+  const [selection, setSelection] = useState(value ?? "");
+  const [isAdding, setIsAdding] = useState(false);
+  const [newColor, setNewColor] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const selectId = `product-${name}-select`;
+  const inputId = `product-${name}-new`;
+
+  useEffect(() => {
+    if (isAdding) inputRef.current?.focus();
+  }, [isAdding]);
+
+  async function addColor() {
+    const normalizedName = newColor.trim();
+    if (!normalizedName || isSaving) return;
+
+    const existing = colors.find(
+      (color) =>
+        color.name.toLocaleLowerCase("en-US") ===
+        normalizedName.toLocaleLowerCase("en-US"),
+    );
+    if (existing) {
+      setSelection(existing.name);
+      setNewColor("");
+      setIsAdding(false);
+      setError(null);
+      return;
+    }
+
+    setIsSaving(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/products/config", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: normalizedName }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { color?: ProductColorOption; error?: string; message?: string }
+        | null;
+      if (!response.ok || !payload?.color) {
+        throw new Error(
+          payload?.error || payload?.message || "The color could not be added.",
+        );
+      }
+
+      onColorAdded(payload.color);
+      setSelection(payload.color.name);
+      setNewColor("");
+      setIsAdding(false);
+    } catch (caughtError) {
+      setError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "The color could not be added.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <div className="component-color-control">
+      <label className="component-color-label" htmlFor={selectId}>
+        <span aria-hidden="true" className="component-color-mark">
+          {label.charAt(0)}
+        </span>
+        {label}
+      </label>
+      <span className="component-color-select">
+        <select
+          id={selectId}
+          name={name}
+          value={selection}
+          onChange={(event) => {
+            if (event.target.value === ADD_COLOR_VALUE) {
+              setIsAdding(true);
+              setError(null);
+              return;
+            }
+            setSelection(event.target.value);
+            setIsAdding(false);
+            setError(null);
+          }}
+        >
+          <option value="">None</option>
+          {colors.map((color) => (
+            <option key={color.id} value={color.name}>
+              {color.name}
+            </option>
+          ))}
+          <option value={ADD_COLOR_VALUE}>＋ Add a new color…</option>
+        </select>
+        <span aria-hidden="true" className="component-color-chevron">
+          ⌄
+        </span>
+      </span>
+      {isAdding && (
+        <span className="quick-color-add">
+          <label className="sr-only" htmlFor={inputId}>
+            New {label.toLocaleLowerCase("en-US")}
+          </label>
+          <input
+            id={inputId}
+            maxLength={64}
+            placeholder="Color name"
+            ref={inputRef}
+            type="text"
+            value={newColor}
+            onChange={(event) => setNewColor(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void addColor();
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setIsAdding(false);
+                setError(null);
+              }
+            }}
+          />
+          <span className="quick-color-actions">
+            <button
+              type="button"
+              onClick={() => {
+                setIsAdding(false);
+                setError(null);
+              }}
+              disabled={isSaving}
+            >
+              Cancel
+            </button>
+            <button
+              className="quick-color-save"
+              type="button"
+              onClick={() => void addColor()}
+              disabled={!newColor.trim() || isSaving}
+            >
+              {isSaving ? "Adding…" : "Add"}
+            </button>
+          </span>
+          {error && (
+            <span className="quick-color-error" role="alert">
+              {error}
+            </span>
+          )}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -48,6 +232,9 @@ function productMatchesSearch(
     product.productType,
     product.subtype,
     product.material,
+    product.standColor,
+    product.backingColor,
+    product.wordsColor,
   ]
     .filter(Boolean)
     .join(" ")
@@ -75,29 +262,25 @@ function propertySummary(product: ProductMetadata): PropertyChip[] {
   if (product.subtype) {
     properties.push({ key: "subtype", label: `Subtype · ${product.subtype}` });
   }
-  if (product.hasStand) properties.push({ key: "stand", label: "Stand" });
+  if (product.hasStand && !product.standColor) {
+    properties.push({ key: "stand", label: "Stand" });
+  }
   if (product.hasSticker) properties.push({ key: "sticker", label: "Sticker" });
-  if (product.hasBacking) properties.push({ key: "backing", label: "Backing" });
-  properties.push({
-    key: "max-stand",
-    label:
-      product.maxStand === null ? "Max stand · disabled" : `Max stand · ${product.maxStand}`,
-    disabled: product.maxStand === null,
-  });
-  properties.push({
-    key: "max-backing",
-    label:
-      product.maxBacking === null
-        ? "Max backing · disabled"
-        : `Max backing · ${product.maxBacking}`,
-    disabled: product.maxBacking === null,
-  });
-  properties.push({
-    key: "max-words",
-    label:
-      product.maxWords === null ? "Max words · disabled" : `Max words · ${product.maxWords}`,
-    disabled: product.maxWords === null,
-  });
+  if (product.hasBacking && !product.backingColor) {
+    properties.push({ key: "backing", label: "Backing" });
+  }
+  if (product.standColor) {
+    properties.push({ key: "stand-color", label: `Stand · ${product.standColor}` });
+  }
+  if (product.backingColor) {
+    properties.push({
+      key: "backing-color",
+      label: `Backing · ${product.backingColor}`,
+    });
+  }
+  if (product.wordsColor) {
+    properties.push({ key: "words-color", label: `Words · ${product.wordsColor}` });
+  }
   return properties;
 }
 
@@ -106,8 +289,10 @@ export function ProductMetadataManager({
   active,
   faireConnected,
   refreshVersion,
+  requestedProductId,
   onProductsChange,
   onLoadStateChange,
+  onRequestedProductHandled,
 }: ProductMetadataManagerProps) {
   const [search, setSearch] = useState("");
   const [isLoading, setIsLoading] = useState(true);
@@ -119,6 +304,7 @@ export function ProductMetadataManager({
     pageCount: number;
   } | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [colors, setColors] = useState<ProductColorOption[]>([]);
   const [editing, setEditing] = useState<ProductMetadata | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -134,7 +320,12 @@ export function ProductMetadataManager({
           headers: { Accept: "application/json" },
         });
         const payload = (await response.json().catch(() => null)) as
-          | { products?: ProductMetadata[]; error?: string; message?: string }
+          | {
+              products?: ProductMetadata[];
+              colors?: ProductColorOption[];
+              error?: string;
+              message?: string;
+            }
           | null;
 
         if (!response.ok || !payload || !Array.isArray(payload.products)) {
@@ -144,6 +335,7 @@ export function ProductMetadataManager({
         }
 
         onProductsChange(normalizeProducts(payload.products));
+        setColors(normalizeColors(payload.colors ?? []));
         onLoadStateChange?.("ready");
       } catch (caughtError) {
         onLoadStateChange?.("error");
@@ -236,24 +428,46 @@ export function ProductMetadataManager({
     return () => window.clearTimeout(syncTimer);
   }, [active, faireConnected, syncProductsFromFaire]);
 
+  const closeEditor = useCallback(() => {
+    setEditing(null);
+    onRequestedProductHandled?.();
+  }, [onRequestedProductHandled]);
+
+  const handleColorAdded = useCallback((color: ProductColorOption) => {
+    setColors((current) =>
+      normalizeColors([
+        ...current.filter(
+          (item) =>
+            item.id !== color.id &&
+            item.name.toLocaleLowerCase("en-US") !==
+              color.name.toLocaleLowerCase("en-US"),
+        ),
+        color,
+      ]),
+    );
+  }, []);
+
   useEffect(() => {
-    if (!editing) return;
+    if (!editing && !requestedProductId) return;
 
     function handleEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setEditing(null);
+      if (event.key === "Escape") closeEditor();
     }
 
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [editing]);
+  }, [closeEditor, editing, requestedProductId]);
 
   const filteredProducts = useMemo(() => {
     const normalizedQuery = search.trim().toLowerCase();
     return products.filter((product) => productMatchesSearch(product, normalizedQuery));
   }, [products, search]);
-  const editingProduct = editing
-    ? products.find((product) => product.productId === editing.productId) ?? editing
+  const requestedProduct = requestedProductId
+    ? products.find((product) => product.productId === requestedProductId) ?? null
     : null;
+  const editingProduct = requestedProduct ?? (editing
+    ? products.find((product) => product.productId === editing.productId) ?? editing
+    : null);
 
   async function saveProduct(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -267,6 +481,9 @@ export function ProductMetadataManager({
       hasStand: form.get("hasStand") === "on",
       hasSticker: form.get("hasSticker") === "on",
       hasBacking: form.get("hasBacking") === "on",
+      standColor: optionalString(form.get("standColor")),
+      backingColor: optionalString(form.get("backingColor")),
+      wordsColor: optionalString(form.get("wordsColor")),
     };
     const patch: ProductMetadataPatch = {
       productId: nextProduct.productId,
@@ -275,6 +492,9 @@ export function ProductMetadataManager({
       hasStand: nextProduct.hasStand,
       hasSticker: nextProduct.hasSticker,
       hasBacking: nextProduct.hasBacking,
+      standColor: nextProduct.standColor,
+      backingColor: nextProduct.backingColor,
+      wordsColor: nextProduct.wordsColor,
     };
 
     setIsSaving(true);
@@ -310,7 +530,7 @@ export function ProductMetadataManager({
           ),
         ),
       );
-      setEditing(null);
+      closeEditor();
       setNotice({
         tone: "success",
         message: `${savedProduct.productName} was saved to the product database.`,
@@ -447,7 +667,7 @@ export function ProductMetadataManager({
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Name, type, subtype, material or product ID"
+              placeholder="Name, type, color, material or product ID"
             />
           </label>
         </div>
@@ -513,8 +733,24 @@ export function ProductMetadataManager({
                           aria-label={`Edit metadata for ${product.productName}`}
                         />
                         <div className="product-name-main">
-                          <strong>{product.productName}</strong>
-                          <code>{product.productId}</code>
+                          {product.productImageUrl ? (
+                            <Image
+                              alt=""
+                              className="product-list-image"
+                              height={52}
+                              sizes="52px"
+                              src={product.productImageUrl}
+                              width={52}
+                            />
+                          ) : (
+                            <span className="product-list-image-fallback" aria-hidden="true">
+                              {product.productName.charAt(0).toUpperCase() || "P"}
+                            </span>
+                          )}
+                          <span className="product-name-text">
+                            <strong>{product.productName}</strong>
+                            <code>{product.productId}</code>
+                          </span>
                           <span className="product-row-arrow" aria-hidden="true">
                             →
                           </span>
@@ -568,7 +804,7 @@ export function ProductMetadataManager({
         )}
       </div>
 
-      {editingProduct && (
+      {editingProduct && createPortal(
         <div className="product-editor-backdrop">
           <div
             id="product-editor"
@@ -587,7 +823,7 @@ export function ProductMetadataManager({
               </div>
               <button
                 type="button"
-                onClick={() => setEditing(null)}
+                onClick={closeEditor}
                 disabled={isSaving}
                 aria-label="Close product editor"
               >
@@ -603,11 +839,28 @@ export function ProductMetadataManager({
                 <h3 id="faire-product-summary-heading">From Faire</h3>
                 <span>Read only</span>
               </div>
-              <dl>
+              <dl className="faire-product-title">
                 <div className="faire-summary-product">
                   <dt>Product</dt>
                   <dd>{editingProduct.productName}</dd>
                 </div>
+              </dl>
+              <div
+                className={`faire-product-summary-body ${editingProduct.productImageUrl ? "" : "without-image"}`}
+              >
+                {editingProduct.productImageUrl && (
+                  <div className="faire-product-image-frame">
+                    <Image
+                      alt={`${editingProduct.productName} from Faire`}
+                      className="faire-product-image"
+                      fill
+                      loading="eager"
+                      sizes="(max-width: 620px) 45vw, 220px"
+                      src={editingProduct.productImageUrl}
+                    />
+                  </div>
+                )}
+                <dl className="faire-product-details">
                 <div>
                   <dt>Status</dt>
                   <dd>
@@ -626,7 +879,8 @@ export function ProductMetadataManager({
                   <dt>Product ID</dt>
                   <dd><code>{editingProduct.productId}</code></dd>
                 </div>
-              </dl>
+                </dl>
+              </div>
             </div>
 
             <form onSubmit={saveProduct} aria-describedby="product-editor-description">
@@ -667,6 +921,32 @@ export function ProductMetadataManager({
                   />
                   <span>Backing</span>
                 </label>
+              </fieldset>
+
+              <fieldset className="component-color-fieldset">
+                <legend>Order component colors</legend>
+                <p>
+                  A selected color adds the ordered quantity to that component’s order
+                  total. Add more colors in Config.
+                </p>
+                <div className="product-form-grid component-color-grid">
+                  {(
+                    [
+                      ["standColor", "Stand color", editingProduct.standColor],
+                      ["backingColor", "Backing color", editingProduct.backingColor],
+                      ["wordsColor", "Words color", editingProduct.wordsColor],
+                    ] as const
+                  ).map(([name, label, value]) => (
+                    <QuickColorSelect
+                      colors={colors}
+                      key={name}
+                      label={label}
+                      name={name}
+                      value={value}
+                      onColorAdded={handleColorAdded}
+                    />
+                  ))}
+                </div>
               </fieldset>
 
               <div className="configured-limits">
@@ -715,14 +995,15 @@ export function ProductMetadataManager({
               </div>
 
               <p className="editor-note">
-                Material, subtype, and available properties are saved here. Faire details
-                stay unchanged, and production limits are managed centrally in Config.
+                Material, subtype, available properties, and component colors are saved
+                here. Faire details stay unchanged, and shared lists and limits are managed
+                in Config.
               </p>
               <div className="product-editor-actions">
                 <button
                   className="text-button"
                   type="button"
-                  onClick={() => setEditing(null)}
+                  onClick={closeEditor}
                   disabled={isSaving}
                 >
                   Cancel
@@ -733,7 +1014,8 @@ export function ProductMetadataManager({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </section>
   );

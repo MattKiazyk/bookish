@@ -25,9 +25,12 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonRequest(request, MAX_IMPORT_BODY_BYTES);
     const payload = parseProductMetadataExport(body);
-    const { importProductMetadata, importProductPropertyConfigs } = await import(
-      "@/lib/product-meta/store"
-    );
+    const {
+      importProductColors,
+      importProductMetadata,
+      importProductPropertyConfigs,
+    } = await import("@/lib/product-meta/store");
+    await importProductColors(payload.colors);
     const total = await importProductMetadata(payload.products);
     await importProductPropertyConfigs(payload.configs);
 
@@ -35,6 +38,7 @@ export async function POST(request: Request): Promise<Response> {
       {
         imported: payload.products.length,
         configsImported: payload.configs.length,
+        colorsImported: payload.colors.length,
         total,
       },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },

@@ -3,15 +3,25 @@ export interface ProductMetadata {
   productName: string;
   productStatus: string | null;
   productType: string | null;
+  productImageUrl: string | null;
   material: string | null;
   subtype: string | null;
   hasStand: boolean;
   hasSticker: boolean;
   hasBacking: boolean;
+  standColor: string | null;
+  backingColor: string | null;
+  wordsColor: string | null;
   maxStand: number | null;
   maxBacking: number | null;
   maxWords: number | null;
   updatedAt: string;
+}
+
+export interface ProductColorOption {
+  id: string;
+  name: string;
+  createdAt: string;
 }
 
 export interface ProductPropertyConfig {
@@ -26,10 +36,11 @@ export interface ProductPropertyConfig {
 }
 
 export interface ProductMetadataExport {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   exportedAt: string;
   products: ProductMetadata[];
   configs: ProductPropertyConfig[];
+  colors: ProductColorOption[];
 }
 
 export type EditableProductMetadata = Pick<
@@ -39,6 +50,9 @@ export type EditableProductMetadata = Pick<
   | "hasStand"
   | "hasSticker"
   | "hasBacking"
+  | "standColor"
+  | "backingColor"
+  | "wordsColor"
 >;
 
 export type ProductMetadataPatch = Partial<EditableProductMetadata> & {
@@ -47,6 +61,7 @@ export type ProductMetadataPatch = Partial<EditableProductMetadata> & {
 
 export interface ProductMetadataListResponse {
   products: ProductMetadata[];
+  colors: ProductColorOption[];
 }
 
 export interface ProductMetadataPatchResponse {
@@ -56,6 +71,7 @@ export interface ProductMetadataPatchResponse {
 export interface ProductMetadataImportResponse {
   imported: number;
   configsImported: number;
+  colorsImported: number;
   total: number;
 }
 
@@ -66,8 +82,17 @@ export type ProductPropertyConfigPatch = Pick<
 
 export interface ProductPropertyConfigListResponse {
   configs: ProductPropertyConfig[];
+  colors: ProductColorOption[];
 }
 
 export interface ProductPropertyConfigPatchResponse {
   config: ProductPropertyConfig;
+}
+
+export interface ProductColorCreate {
+  name: string;
+}
+
+export interface ProductColorCreateResponse {
+  color: ProductColorOption;
 }

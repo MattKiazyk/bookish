@@ -1,7 +1,10 @@
 "use client";
 
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import type { ProductPropertyConfig } from "@/lib/product-meta/types";
+import type {
+  ProductColorOption,
+  ProductPropertyConfig,
+} from "@/lib/product-meta/types";
 
 interface PropertyConfigManagerProps {
   active: boolean;
@@ -48,8 +51,10 @@ export function PropertyConfigManager({
   onConfigSaved,
 }: PropertyConfigManagerProps) {
   const [configs, setConfigs] = useState<ProductPropertyConfig[]>([]);
+  const [colors, setColors] = useState<ProductColorOption[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [isAddingColor, setIsAddingColor] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
 
   const loadConfigs = useCallback(async () => {
@@ -63,6 +68,7 @@ export function PropertyConfigManager({
       const payload = (await response.json().catch(() => null)) as
         | {
             configs?: ProductPropertyConfig[];
+            colors?: ProductColorOption[];
             error?: string;
             message?: string;
           }
@@ -77,6 +83,11 @@ export function PropertyConfigManager({
       }
 
       setConfigs(normalizeConfigs(payload.configs));
+      setColors(
+        [...(payload.colors ?? [])].sort((left, right) =>
+          left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
+        ),
+      );
     } catch (caughtError) {
       setNotice({
         tone: "error",
@@ -164,6 +175,59 @@ export function PropertyConfigManager({
     }
   }
 
+  async function addColor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isAddingColor) return;
+
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const name = String(data.get("colorName") ?? "").trim();
+    if (!name) return;
+
+    setIsAddingColor(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/products/config", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { color?: ProductColorOption; error?: string; message?: string }
+        | null;
+      if (!response.ok || !payload?.color) {
+        throw new Error(
+          payload?.error || payload?.message || "The color could not be added.",
+        );
+      }
+
+      setColors((current) =>
+        [...current, payload.color as ProductColorOption].sort((left, right) =>
+          left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
+        ),
+      );
+      form.reset();
+      setNotice({
+        tone: "success",
+        message: `${payload.color.name} was added to the product color list.`,
+      });
+      onConfigSaved();
+    } catch (caughtError) {
+      setNotice({
+        tone: "error",
+        message:
+          caughtError instanceof Error
+            ? caughtError.message
+            : "The color could not be added.",
+      });
+    } finally {
+      setIsAddingColor(false);
+    }
+  }
+
   return (
     <section className="config-section" aria-labelledby="config-heading">
       <div className="product-data-intro config-intro">
@@ -171,8 +235,8 @@ export function PropertyConfigManager({
           <span className="section-kicker">Shared production rules</span>
           <h2 id="config-heading">Property configuration</h2>
           <p>
-            Set limits once for each spreadsheet property combination. Matching products
-            show these values as read-only production guidance.
+            Manage the shared component colors and set limits once for each spreadsheet
+            property combination.
           </p>
         </div>
       </div>
@@ -195,6 +259,39 @@ export function PropertyConfigManager({
             </button>
           </div>
         )}
+
+        <div className="config-color-section">
+          <div className="config-color-heading">
+            <div>
+              <span className="config-match-label">Product metadata</span>
+              <h3>Component colors</h3>
+            </div>
+            <p>Available for Stand, Backing, and Words on every product.</p>
+          </div>
+          <div className="config-color-list" aria-label="Configured colors">
+            {colors.map((color) => (
+              <span key={color.id}>{color.name}</span>
+            ))}
+          </div>
+          <form className="config-color-form" onSubmit={addColor}>
+            <label>
+              <span>New color</span>
+              <input
+                name="colorName"
+                maxLength={64}
+                placeholder="e.g. Blue"
+                required
+              />
+            </label>
+            <button
+              className="secondary-button config-save-button"
+              type="submit"
+              disabled={isAddingColor}
+            >
+              {isAddingColor ? "Adding…" : "Add color"}
+            </button>
+          </form>
+        </div>
 
         {isLoading ? (
           <div className="product-loading" aria-live="polite">

@@ -3,19 +3,23 @@ import type { ProductMetadataExport } from "@/lib/product-meta/types";
 
 export async function GET(): Promise<Response> {
   try {
-    const { listProductMetadata, listProductPropertyConfigs } = await import(
-      "@/lib/product-meta/store"
-    );
+    const {
+      listProductColors,
+      listProductMetadata,
+      listProductPropertyConfigs,
+    } = await import("@/lib/product-meta/store");
     const exportedAt = new Date().toISOString();
-    const [products, configs] = await Promise.all([
+    const [products, configs, colors] = await Promise.all([
       listProductMetadata(),
       listProductPropertyConfigs(),
+      listProductColors(),
     ]);
     const payload: ProductMetadataExport = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt,
       products,
       configs,
+      colors,
     };
     const date = exportedAt.slice(0, 10);
 

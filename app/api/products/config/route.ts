@@ -7,21 +7,55 @@ import {
   readJsonRequest,
 } from "@/lib/product-meta/http";
 import {
+  parseProductColorCreate,
   parseProductPropertyConfigPatch,
   ProductMetadataValidationError,
 } from "@/lib/product-meta/validation";
 
 export async function GET(): Promise<Response> {
   try {
-    const { listProductPropertyConfigs } = await import(
+    const { listProductColors, listProductPropertyConfigs } = await import(
       "@/lib/product-meta/store"
     );
-    const configs = await listProductPropertyConfigs();
+    const [configs, colors] = await Promise.all([
+      listProductPropertyConfigs(),
+      listProductColors(),
+    ]);
     return Response.json(
-      { configs },
+      { configs, colors },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {
+    return productMetadataErrorResponse(error);
+  }
+}
+
+export async function POST(request: Request): Promise<Response> {
+  if (!isAllowedMutationOrigin(request)) {
+    return Response.json(
+      {
+        error: "The color update must come from this app.",
+        code: "INVALID_PRODUCT_COLOR_ORIGIN",
+      },
+      { status: 403, headers: PRODUCT_META_NO_STORE_HEADERS },
+    );
+  }
+
+  try {
+    const body = await readJsonRequest(request, MAX_PATCH_BODY_BYTES);
+    const input = parseProductColorCreate(body);
+    const { addProductColor } = await import("@/lib/product-meta/store");
+    const color = await addProductColor(input.name);
+    return Response.json(
+      { color },
+      { status: 201, headers: PRODUCT_META_NO_STORE_HEADERS },
+    );
+  } catch (error) {
+    if (error instanceof ProductMetadataValidationError) {
+      return productMetadataErrorResponse(
+        new ProductMetadataHttpError(error.code, error.message, 400),
+      );
+    }
     return productMetadataErrorResponse(error);
   }
 }

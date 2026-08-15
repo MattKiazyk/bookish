@@ -591,6 +591,8 @@ export function normalizeFaireProduct(
     "taxonomy_type",
     "taxonomyType",
   ]);
+  const images = firstValue(product, ["images"]);
+  const firstImage = Array.isArray(images) ? asRecord(images[0]) : null;
 
   return {
     productId,
@@ -602,6 +604,7 @@ export function normalizeFaireProduct(
       "saleState",
     ]),
     productType: readString(taxonomyType, ["name"]),
+    productImageUrl: readString(firstImage, ["url", "image_url", "imageUrl"]),
   };
 }
 

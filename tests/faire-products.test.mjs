@@ -94,7 +94,13 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
                 id: "tt_bookmark",
                 name: "Bookmark",
               },
-              images: [{ tags: ["image-only-tag"] }],
+              images: [
+                {
+                  url: "https://cdn.faire.com/first-product.jpeg",
+                  tags: ["image-only-tag"],
+                },
+                { url: "https://cdn.faire.com/ignored-second-image.jpeg" },
+              ],
               variants: [{ id: "po_ignored" }],
             },
           ],
@@ -130,12 +136,14 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
           productName: "First product",
           productStatus: "PUBLISHED",
           productType: "Bookmark",
+          productImageUrl: "https://cdn.faire.com/first-product.jpeg",
         },
         {
           productId: "p_second",
           productName: "Second product",
           productStatus: "NOT_FOR_SALE",
           productType: null,
+          productImageUrl: null,
         },
       ]);
       assert.equal(body.pageCount, 2);

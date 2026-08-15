@@ -1,0 +1,1 @@
+ALTER TABLE "product_metadata" ADD COLUMN "product_image_url" text;

@@ -1,7 +1,13 @@
 "use client";
 
 import Image from "next/image";
-import { type KeyboardEvent, useMemo, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import type {
   ImportedMoney,
   ImportedOrder,
@@ -10,6 +16,12 @@ import type {
 import { ProductMetadataManager } from "@/app/components/ProductMetadataManager";
 import { PropertyConfigManager } from "@/app/components/PropertyConfigManager";
 import type { ProductMetadata } from "@/lib/product-meta/types";
+import {
+  summarizeOrderComponents,
+  summarizeOrderSheetRequirements,
+  type OrderComponent,
+  type OrderSheetRequirementConfiguration,
+} from "@/lib/orders/component-summary";
 
 type OrderFilter = "ALL" | "NEW" | "OPEN" | "SHIPPED";
 type WorkspaceTab = "orders" | "products" | "config";
@@ -23,11 +35,17 @@ interface OrdersDashboardProps {
 }
 
 const orderFilters: Array<{ value: OrderFilter; label: string }> = [
-  { value: "ALL", label: "All orders" },
-  { value: "NEW", label: "New" },
   { value: "OPEN", label: "In progress" },
+  { value: "NEW", label: "New" },
   { value: "SHIPPED", label: "Shipped" },
+  { value: "ALL", label: "All orders" },
 ];
+
+const componentLabels: Record<OrderComponent, string> = {
+  stand: "Stands",
+  backing: "Backings",
+  words: "Words",
+};
 
 const workspaceTabs: Array<{ value: WorkspaceTab; label: string }> = [
   { value: "orders", label: "Orders" },
@@ -137,6 +155,15 @@ function orderTimestamp(order: ImportedOrder): number {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
+function requirementConfigurationLabel(
+  requirement: OrderSheetRequirementConfiguration,
+): string {
+  return [
+    requirement.subtype || requirement.productType || "Product type unavailable",
+    requirement.material || "Material unavailable",
+  ].join(" · ");
+}
+
 export function OrdersDashboard({
   applicationConfigured,
   connectionConfigured,
@@ -151,8 +178,13 @@ export function OrdersDashboard({
   >("loading");
   const [productMetadataRefreshVersion, setProductMetadataRefreshVersion] =
     useState(0);
+  const [requestedProductId, setRequestedProductId] = useState<string | null>(null);
+  const [missingComponentDialog, setMissingComponentDialog] = useState<{
+    orderId: string;
+    component: OrderComponent;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("orders");
-  const [filter, setFilter] = useState<OrderFilter>("ALL");
+  const [filter, setFilter] = useState<OrderFilter>("OPEN");
   const [search, setSearch] = useState("");
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -181,6 +213,32 @@ export function OrdersDashboard({
     () => new Map(productMetadata.map((product) => [product.productId, product])),
     [productMetadata],
   );
+  const missingComponentDialogData = useMemo(() => {
+    if (!missingComponentDialog) return null;
+    const order = orders.find((candidate) => candidate.id === missingComponentDialog.orderId);
+    if (!order) return null;
+    const summary = summarizeOrderComponents(order, productMetadataById);
+    const products = summary.missing[missingComponentDialog.component];
+    if (products.length === 0) return null;
+
+    return {
+      order,
+      component: missingComponentDialog.component,
+      products,
+    };
+  }, [missingComponentDialog, orders, productMetadataById]);
+  const clearRequestedProduct = useCallback(() => setRequestedProductId(null), []);
+
+  useEffect(() => {
+    if (!missingComponentDialog) return;
+
+    function closeOnEscape(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") setMissingComponentDialog(null);
+    }
+
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [missingComponentDialog]);
 
   async function importOrders() {
     if (!connectionConfigured || isImporting) return;
@@ -222,7 +280,6 @@ export function OrdersDashboard({
         importedAt: imported.importedAt,
         pageCount: imported.pageCount,
       });
-      setFilter("ALL");
       setSearch("");
     } catch (caughtError) {
       setError(
@@ -271,6 +328,17 @@ export function OrdersDashboard({
     setActiveTab(nextTab);
     window.requestAnimationFrame(() => {
       document.getElementById(`workspace-tab-${nextTab}`)?.focus();
+    });
+  }
+
+  function openConfigTab() {
+    setActiveTab("config");
+    window.requestAnimationFrame(() => {
+      document.getElementById("workspace-tab-config")?.focus();
+      document.getElementById("config")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
     });
   }
 
@@ -534,7 +602,50 @@ export function OrdersDashboard({
           </div>
         ) : (
           <div className="order-list">
-            {filteredOrders.map((order) => (
+            {filteredOrders.map((order) => {
+              const componentSummary = summarizeOrderComponents(
+                order,
+                productMetadataById,
+              );
+              const sheetRequirements = summarizeOrderSheetRequirements(
+                order,
+                productMetadataById,
+              );
+              const componentGroups = [
+                {
+                  key: "stand" as const,
+                  label: componentLabels.stand,
+                  totals: componentSummary.stand,
+                  missingProducts: componentSummary.missing.stand,
+                },
+                {
+                  key: "backing" as const,
+                  label: componentLabels.backing,
+                  totals: componentSummary.backing,
+                  missingProducts: componentSummary.missing.backing,
+                },
+                {
+                  key: "words" as const,
+                  label: componentLabels.words,
+                  totals: componentSummary.words,
+                  missingProducts: componentSummary.missing.words,
+                },
+              ].filter(
+                (group) => group.totals.length > 0 || group.missingProducts.length > 0,
+              );
+              const requirementGroups = (
+                Object.entries(componentLabels) as Array<
+                  [OrderComponent, string]
+                >
+              )
+                .map(([key, label]) => ({
+                  key,
+                  label,
+                  colors: sheetRequirements[key],
+                }))
+                .filter((group) => group.colors.length > 0);
+
+              return (
               <article className="order-card" key={order.id}>
                 <div className="order-card-header">
                   <div className="order-identity">
@@ -557,6 +668,131 @@ export function OrdersDashboard({
                   </div>
                 </div>
 
+                {componentGroups.length > 0 && (
+                  <div
+                    className="order-component-summary"
+                    aria-label="Order component totals by color"
+                  >
+                    {componentGroups.map((group) => (
+                      <div className="order-component-group" key={group.key}>
+                        <strong>{group.label}</strong>
+                        <div className="order-component-pills">
+                          {group.totals.map((total) => (
+                            <span className="order-component-pill" key={total.color}>
+                              <span>{total.color}</span>
+                              <b>{total.quantity}</b>
+                            </span>
+                          ))}
+                          {group.missingProducts.length > 0 && (
+                            <button
+                              className="order-component-unknown"
+                              type="button"
+                              aria-haspopup="dialog"
+                              onClick={() =>
+                                setMissingComponentDialog({
+                                  orderId: order.id,
+                                  component: group.key,
+                                })
+                              }
+                            >
+                              <span>Unknown</span>
+                              <b>
+                                {group.missingProducts.reduce(
+                                  (total, product) => total + product.quantity,
+                                  0,
+                                )}
+                              </b>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {requirementGroups.length > 0 && (
+                  <section
+                    className="order-requirements"
+                    aria-label="Printing sheet requirements"
+                  >
+                    <div className="order-requirements-heading">
+                      <div>
+                        <span>Requirements</span>
+                        <strong>Printing sheets needed</strong>
+                      </div>
+                      <p>Calculated separately for each color and product configuration.</p>
+                    </div>
+                    <div className="order-requirements-grid">
+                      {requirementGroups.map((group) => (
+                        <div className="order-requirement-group" key={group.key}>
+                          <h4>{group.label}</h4>
+                          <div className="order-requirement-colors">
+                            {group.colors.map((color) => (
+                              <div
+                                className="order-requirement-color"
+                                key={color.color.toLocaleLowerCase("en-US")}
+                              >
+                                <div className="order-requirement-color-heading">
+                                  <strong>{color.color}</strong>
+                                  <span>{color.quantity} required</span>
+                                </div>
+                                <div className="order-requirement-configurations">
+                                  {color.configurations.map((requirement) => (
+                                    <div
+                                      className="order-requirement-row"
+                                      key={[
+                                        requirement.productType,
+                                        requirement.subtype,
+                                        requirement.material,
+                                        requirement.maximumPerSheet,
+                                      ].join("|")}
+                                    >
+                                      <span className="order-requirement-config-name">
+                                        {requirementConfigurationLabel(requirement)}
+                                      </span>
+                                      <span>{requirement.quantity} required</span>
+                                      {requirement.maximumPerSheet === null ? (
+                                        <button
+                                          className="missing-maximum-button"
+                                          type="button"
+                                          onClick={openConfigTab}
+                                        >
+                                          Maximum missing →
+                                        </button>
+                                      ) : (
+                                        <>
+                                          <span>
+                                            Max {requirement.maximumPerSheet}/sheet
+                                          </span>
+                                          <strong>
+                                            {requirement.sheets} {requirement.sheets === 1 ? "sheet" : "sheets"}
+                                          </strong>
+                                        </>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                                <div
+                                  className={`order-requirement-total ${color.sheets === null ? "pending" : ""}`}
+                                >
+                                  <span>{color.color} total</span>
+                                  {color.sheets === null ? (
+                                    <strong>Pending maximum</strong>
+                                  ) : (
+                                    <strong>
+                                      {color.sheets} {color.sheets === 1 ? "sheet" : "sheets"}
+                                    </strong>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
                 <details className="order-details">
                   <summary>
                     <span>
@@ -573,12 +809,37 @@ export function OrdersDashboard({
 
                         return (
                           <div className="line-item" key={item.id}>
-                            <div className="product-monogram" aria-hidden="true">
-                              {item.productName.charAt(0).toUpperCase() || "P"}
-                            </div>
+                            {metadata?.productImageUrl ? (
+                              <Image
+                                alt=""
+                                className="line-item-product-image"
+                                height={48}
+                                sizes="48px"
+                                src={metadata.productImageUrl}
+                                width={48}
+                              />
+                            ) : (
+                              <div className="product-monogram" aria-hidden="true">
+                                {item.productName.charAt(0).toUpperCase() || "P"}
+                              </div>
+                            )}
                             <div className="product-copy">
                               <div className="product-title-row">
-                                <h4>{item.productName}</h4>
+                                {metadata ? (
+                                  <button
+                                    className="order-product-trigger"
+                                    type="button"
+                                    onClick={() => setRequestedProductId(metadata.productId)}
+                                    aria-haspopup="dialog"
+                                    aria-controls="product-editor"
+                                    aria-label={`Edit metadata for ${item.productName}`}
+                                  >
+                                    <span>{item.productName}</span>
+                                    <span aria-hidden="true">Edit →</span>
+                                  </button>
+                                ) : (
+                                  <h4>{item.productName}</h4>
+                                )}
                                 <span className="line-price">
                                   {formatMoney(item.totalPrice || item.unitPrice)}
                                 </span>
@@ -607,25 +868,21 @@ export function OrdersDashboard({
                                     <span>Subtype · {metadata.subtype}</span>
                                   )}
                                   {metadata.material && <span>{metadata.material}</span>}
+                                  {metadata.standColor && (
+                                    <span>Stand color · {metadata.standColor}</span>
+                                  )}
+                                  {metadata.backingColor && (
+                                    <span>Backing color · {metadata.backingColor}</span>
+                                  )}
+                                  {metadata.wordsColor && (
+                                    <span>Words color · {metadata.wordsColor}</span>
+                                  )}
                                   {metadata.hasStand && (
-                                    <span>
-                                      Stand
-                                      {metadata.maxStand !== null
-                                        ? ` · max ${metadata.maxStand}`
-                                        : ""}
-                                    </span>
+                                    <span>Stand</span>
                                   )}
                                   {metadata.hasSticker && <span>Sticker</span>}
                                   {metadata.hasBacking && (
-                                    <span>
-                                      Backing
-                                      {metadata.maxBacking !== null
-                                        ? ` · max ${metadata.maxBacking}`
-                                        : ""}
-                                    </span>
-                                  )}
-                                  {metadata.maxWords !== null && (
-                                    <span>Max {metadata.maxWords} words</span>
+                                    <span>Backing</span>
                                   )}
                                 </div>
                               ) : productMetadataLoadState === "loading" ? (
@@ -660,7 +917,8 @@ export function OrdersDashboard({
                   </div>
                 </details>
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
           </div>
@@ -678,8 +936,10 @@ export function OrdersDashboard({
             active={activeTab === "products"}
             faireConnected={connectionConfigured}
             refreshVersion={productMetadataRefreshVersion}
+            requestedProductId={requestedProductId}
             onProductsChange={setProductMetadata}
             onLoadStateChange={setProductMetadataLoadState}
+            onRequestedProductHandled={clearRequestedProduct}
           />
         </div>
 
@@ -698,6 +958,84 @@ export function OrdersDashboard({
           />
         </div>
       </div>
+
+      {missingComponentDialogData && (
+        <div
+          className="unknown-component-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.currentTarget === event.target) {
+              setMissingComponentDialog(null);
+            }
+          }}
+        >
+          <section
+            aria-labelledby="unknown-component-title"
+            aria-modal="true"
+            className="unknown-component-dialog"
+            role="dialog"
+          >
+            <div className="unknown-component-dialog-header">
+              <div>
+                <span>Missing product metadata</span>
+                <h2 id="unknown-component-title">
+                  {componentLabels[missingComponentDialogData.component]} need a color
+                </h2>
+                <p>
+                  Order {missingComponentDialogData.order.displayId || missingComponentDialogData.order.id}
+                </p>
+              </div>
+              <button
+                aria-label="Close missing product list"
+                className="unknown-component-close"
+                type="button"
+                onClick={() => setMissingComponentDialog(null)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="unknown-component-help">
+              Select a product to add its {missingComponentDialogData.component} color.
+            </p>
+            <div className="unknown-component-products">
+              {missingComponentDialogData.products.map((product) => {
+                const metadata = productMetadataById.get(product.productId);
+                return (
+                  <button
+                    className="unknown-component-product"
+                    key={product.productId}
+                    type="button"
+                    onClick={() => {
+                      setMissingComponentDialog(null);
+                      setRequestedProductId(product.productId);
+                    }}
+                  >
+                    {metadata?.productImageUrl ? (
+                      <Image
+                        alt=""
+                        className="unknown-component-product-image"
+                        height={52}
+                        sizes="52px"
+                        src={metadata.productImageUrl}
+                        width={52}
+                      />
+                    ) : (
+                      <span className="unknown-component-monogram" aria-hidden="true">
+                        {product.productName.charAt(0).toUpperCase() || "P"}
+                      </span>
+                    )}
+                    <span className="unknown-component-product-copy">
+                      <strong>{product.productName}</strong>
+                      <span>{product.quantity} ordered</span>
+                    </span>
+                    <span className="unknown-component-edit">Edit →</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
 
       <footer>
         <span>BookishBirdCo</span>

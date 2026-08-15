@@ -68,6 +68,7 @@ export interface FaireProductSource {
   productName: string;
   productStatus: string | null;
   productType: string | null;
+  productImageUrl: string | null;
 }
 
 export interface FaireProductsResponse {
