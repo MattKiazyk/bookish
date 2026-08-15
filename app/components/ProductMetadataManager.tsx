@@ -1,0 +1,740 @@
+"use client";
+
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type {
+  ProductMetadata,
+  ProductMetadataPatch,
+} from "@/lib/product-meta/types";
+
+interface ProductMetadataManagerProps {
+  products: ProductMetadata[];
+  active: boolean;
+  faireConnected: boolean;
+  refreshVersion: number;
+  onProductsChange: (products: ProductMetadata[]) => void;
+  onLoadStateChange?: (state: "loading" | "ready" | "error") => void;
+}
+
+type Notice = { tone: "success" | "error"; message: string } | null;
+type PropertyChip = { key: string; label: string; disabled?: boolean };
+
+function normalizeProducts(products: ProductMetadata[]): ProductMetadata[] {
+  return [...products].sort((left, right) =>
+    left.productName.localeCompare(right.productName, undefined, {
+      numeric: true,
+      sensitivity: "base",
+    }),
+  );
+}
+
+function productMatchesSearch(
+  product: ProductMetadata,
+  query: string,
+): boolean {
+  if (!query) return true;
+
+  return [
+    product.productId,
+    product.productName,
+    product.productStatus,
+    product.productType,
+    product.subtype,
+    product.material,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase()
+    .includes(query);
+}
+
+function optionalString(value: FormDataEntryValue | null): string | null {
+  const normalized = String(value ?? "").trim();
+  return normalized || null;
+}
+
+function sourceValueLabel(value: string | null): string | null {
+  if (!value) return null;
+  if (!/^[A-Z0-9_]+$/.test(value)) return value;
+  return value
+    .toLowerCase()
+    .split("_")
+    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+    .join(" ");
+}
+
+function propertySummary(product: ProductMetadata): PropertyChip[] {
+  const properties: PropertyChip[] = [];
+  if (product.subtype) {
+    properties.push({ key: "subtype", label: `Subtype · ${product.subtype}` });
+  }
+  if (product.hasStand) properties.push({ key: "stand", label: "Stand" });
+  if (product.hasSticker) properties.push({ key: "sticker", label: "Sticker" });
+  if (product.hasBacking) properties.push({ key: "backing", label: "Backing" });
+  properties.push({
+    key: "max-stand",
+    label:
+      product.maxStand === null ? "Max stand · disabled" : `Max stand · ${product.maxStand}`,
+    disabled: product.maxStand === null,
+  });
+  properties.push({
+    key: "max-backing",
+    label:
+      product.maxBacking === null
+        ? "Max backing · disabled"
+        : `Max backing · ${product.maxBacking}`,
+    disabled: product.maxBacking === null,
+  });
+  properties.push({
+    key: "max-words",
+    label:
+      product.maxWords === null ? "Max words · disabled" : `Max words · ${product.maxWords}`,
+    disabled: product.maxWords === null,
+  });
+  return properties;
+}
+
+export function ProductMetadataManager({
+  products,
+  active,
+  faireConnected,
+  refreshVersion,
+  onProductsChange,
+  onLoadStateChange,
+}: ProductMetadataManagerProps) {
+  const [search, setSearch] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncSummary, setSyncSummary] = useState<{
+    synced: number;
+    pageCount: number;
+  } | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ProductMetadata | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const hasAutoSyncedRef = useRef(false);
+
+  const loadProducts = useCallback(
+    async (showLoading = false) => {
+      if (showLoading) setIsLoading(true);
+      onLoadStateChange?.("loading");
+
+      try {
+        const response = await fetch("/api/products/meta", {
+          headers: { Accept: "application/json" },
+        });
+        const payload = (await response.json().catch(() => null)) as
+          | { products?: ProductMetadata[]; error?: string; message?: string }
+          | null;
+
+        if (!response.ok || !payload || !Array.isArray(payload.products)) {
+          throw new Error(
+            payload?.error || payload?.message || "Product data could not be loaded.",
+          );
+        }
+
+        onProductsChange(normalizeProducts(payload.products));
+        onLoadStateChange?.("ready");
+      } catch (caughtError) {
+        onLoadStateChange?.("error");
+        setNotice({
+          tone: "error",
+          message:
+            caughtError instanceof Error
+              ? caughtError.message
+              : "Product data could not be loaded.",
+        });
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [onLoadStateChange, onProductsChange],
+  );
+
+  const syncProductsFromFaire = useCallback(
+    async (showNotice: boolean) => {
+      if (!faireConnected) return;
+
+      setIsSyncing(true);
+      setSyncError(null);
+      if (showNotice) setNotice(null);
+
+      try {
+        const response = await fetch("/api/products/meta/sync", {
+          method: "POST",
+          headers: { Accept: "application/json" },
+        });
+        const payload = (await response.json().catch(() => null)) as
+          | {
+              products?: ProductMetadata[];
+              synced?: number;
+              pageCount?: number;
+              error?: string;
+              message?: string;
+            }
+          | null;
+
+        if (!response.ok || !payload || !Array.isArray(payload.products)) {
+          throw new Error(
+            payload?.error ||
+              payload?.message ||
+              "Faire products could not be refreshed.",
+          );
+        }
+
+        onProductsChange(normalizeProducts(payload.products));
+        setSyncSummary({
+          synced: payload.synced ?? payload.products.length,
+          pageCount: payload.pageCount ?? 1,
+        });
+        if (showNotice) {
+          setNotice({
+            tone: "success",
+            message: `${payload.synced ?? payload.products.length} Faire products were refreshed. Your custom metadata was preserved.`,
+          });
+        }
+      } catch (caughtError) {
+        const message =
+          caughtError instanceof Error
+            ? caughtError.message
+            : "Faire products could not be refreshed.";
+        setSyncError(message);
+        if (showNotice) {
+          setNotice({ tone: "error", message });
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [faireConnected, onProductsChange],
+  );
+
+  useEffect(() => {
+    const loadTimer = window.setTimeout(() => {
+      void loadProducts();
+    }, 0);
+    return () => window.clearTimeout(loadTimer);
+  }, [loadProducts, refreshVersion]);
+
+  useEffect(() => {
+    if (!active || !faireConnected || hasAutoSyncedRef.current) return;
+
+    const syncTimer = window.setTimeout(() => {
+      hasAutoSyncedRef.current = true;
+      void syncProductsFromFaire(false);
+    }, 0);
+    return () => window.clearTimeout(syncTimer);
+  }, [active, faireConnected, syncProductsFromFaire]);
+
+  useEffect(() => {
+    if (!editing) return;
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setEditing(null);
+    }
+
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [editing]);
+
+  const filteredProducts = useMemo(() => {
+    const normalizedQuery = search.trim().toLowerCase();
+    return products.filter((product) => productMatchesSearch(product, normalizedQuery));
+  }, [products, search]);
+  const editingProduct = editing
+    ? products.find((product) => product.productId === editing.productId) ?? editing
+    : null;
+
+  async function saveProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingProduct || isSaving) return;
+
+    const form = new FormData(event.currentTarget);
+    const nextProduct: ProductMetadata = {
+      ...editingProduct,
+      material: optionalString(form.get("material")),
+      subtype: optionalString(form.get("subtype")),
+      hasStand: form.get("hasStand") === "on",
+      hasSticker: form.get("hasSticker") === "on",
+      hasBacking: form.get("hasBacking") === "on",
+    };
+    const patch: ProductMetadataPatch = {
+      productId: nextProduct.productId,
+      material: nextProduct.material,
+      subtype: nextProduct.subtype,
+      hasStand: nextProduct.hasStand,
+      hasSticker: nextProduct.hasSticker,
+      hasBacking: nextProduct.hasBacking,
+    };
+
+    setIsSaving(true);
+    setNotice(null);
+
+    try {
+      const response = await fetch("/api/products/meta", {
+        method: "PATCH",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(patch),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { product?: ProductMetadata; error?: string; message?: string }
+        | null;
+
+      if (!response.ok) {
+        throw new Error(
+          payload?.error || payload?.message || "This product could not be saved.",
+        );
+      }
+
+      const savedProduct = payload?.product ?? {
+        ...nextProduct,
+        updatedAt: new Date().toISOString(),
+      };
+      onProductsChange(
+        normalizeProducts(
+          products.map((product) =>
+            product.productId === savedProduct.productId ? savedProduct : product,
+          ),
+        ),
+      );
+      setEditing(null);
+      setNotice({
+        tone: "success",
+        message: `${savedProduct.productName} was saved to the product database.`,
+      });
+    } catch (caughtError) {
+      setNotice({
+        tone: "error",
+        message:
+          caughtError instanceof Error
+            ? caughtError.message
+            : "This product could not be saved.",
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function importProducts(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file || isImporting) return;
+
+    setIsImporting(true);
+    setNotice(null);
+
+    try {
+      const contents = await file.text();
+      const parsed = JSON.parse(contents) as unknown;
+      const response = await fetch("/api/products/meta/import", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(parsed),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | {
+            imported?: number;
+            updated?: number;
+            count?: number;
+            error?: string;
+            message?: string;
+          }
+        | null;
+
+      if (!response.ok) {
+        throw new Error(
+          payload?.error || payload?.message || "The product data could not be imported.",
+        );
+      }
+
+      await loadProducts();
+      const affected =
+        typeof payload?.count === "number"
+          ? payload.count
+          : (payload?.imported ?? 0) + (payload?.updated ?? 0);
+      setNotice({
+        tone: "success",
+        message: affected
+          ? `${affected} product ${affected === 1 ? "record" : "records"} imported.`
+          : "Product data imported successfully.",
+      });
+    } catch (caughtError) {
+      setNotice({
+        tone: "error",
+        message:
+          caughtError instanceof SyntaxError
+            ? "That file is not valid JSON. Export product data from BookishBirdCo and try again."
+            : caughtError instanceof Error
+              ? caughtError.message
+              : "The product data could not be imported.",
+      });
+    } finally {
+      setIsImporting(false);
+      if (importInputRef.current) importInputRef.current.value = "";
+    }
+  }
+
+  return (
+    <section className="product-data-section" aria-labelledby="product-data-heading">
+      <div className="product-data-intro">
+        <div>
+          <span className="section-kicker">Your production details</span>
+          <h2 id="product-data-heading">Product data</h2>
+          <p>
+            Faire supplies the read-only product catalog. Your extra production metadata
+            persists in the product database and matches live order lines by product ID.
+          </p>
+        </div>
+        <div className="product-data-actions">
+          {faireConnected && (
+            <button
+              className={`outline-button ${isSyncing ? "busy" : ""}`}
+              type="button"
+              onClick={() => void syncProductsFromFaire(true)}
+              disabled={isSyncing}
+            >
+              {isSyncing ? "Refreshing…" : "Refresh Faire"}
+              <span aria-hidden="true">↻</span>
+            </button>
+          )}
+          <a
+            className="outline-button"
+            href="/api/products/meta/export"
+            download
+            aria-disabled={products.length === 0}
+          >
+            Export JSON <span aria-hidden="true">↓</span>
+          </a>
+          <label className={`outline-button import-button ${isImporting ? "busy" : ""}`}>
+            {isImporting ? "Importing…" : "Import JSON"}
+            <span aria-hidden="true">↑</span>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={importProducts}
+              disabled={isImporting}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="product-data-card">
+        <div className="product-data-toolbar">
+          <div className="product-count">
+            <strong>{isLoading ? "—" : products.length}</strong>
+            <span>{products.length === 1 ? "product record" : "product records"}</span>
+          </div>
+          <label className="search-field product-search">
+            <span className="sr-only">Search product data</span>
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Name, type, subtype, material or product ID"
+            />
+          </label>
+        </div>
+
+        {notice && (
+          <div className={`product-notice ${notice.tone}`} role="status">
+            <span aria-hidden="true">{notice.tone === "success" ? "✓" : "!"}</span>
+            <p>{notice.message}</p>
+            <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss message">
+              ×
+            </button>
+          </div>
+        )}
+
+        {isLoading ? (
+          <div className="product-loading" aria-live="polite">
+            <span className="button-spinner dark" aria-hidden="true" />
+            Loading product data…
+          </div>
+        ) : products.length === 0 ? (
+          <div className="product-data-empty">
+            <span aria-hidden="true">◇</span>
+            <h3>No product data yet.</h3>
+            <p>Import a BookishBirdCo JSON export to populate this deployment.</p>
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="product-data-empty compact">
+            <h3>No products match “{search}”.</h3>
+            <button className="text-button" type="button" onClick={() => setSearch("")}>
+              Clear search
+            </button>
+          </div>
+        ) : (
+          <div className="product-table-wrap">
+            <table className="product-table">
+              <thead>
+                <tr>
+                  <th scope="col">Product</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Material</th>
+                  <th scope="col">Properties</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredProducts.map((product) => {
+                  const properties = propertySummary(product);
+                  const openEditor = () => {
+                    setNotice(null);
+                    setEditing(product);
+                  };
+                  return (
+                    <tr
+                      key={product.productId}
+                      className="product-table-row"
+                    >
+                      <td className="product-name-cell" data-label="Product">
+                        <button
+                          className="product-row-trigger"
+                          type="button"
+                          onClick={openEditor}
+                          aria-haspopup="dialog"
+                          aria-controls="product-editor"
+                          aria-label={`Edit metadata for ${product.productName}`}
+                        />
+                        <div className="product-name-main">
+                          <strong>{product.productName}</strong>
+                          <code>{product.productId}</code>
+                          <span className="product-row-arrow" aria-hidden="true">
+                            →
+                          </span>
+                        </div>
+                      </td>
+                      <td data-label="Type">
+                        {product.productType || <span className="muted-value">—</span>}
+                      </td>
+                      <td data-label="Material">
+                        {product.material || <span className="muted-value">—</span>}
+                      </td>
+                      <td className="product-properties-cell" data-label="Properties">
+                        <div className="property-chip-row">
+                          {properties.length ? (
+                            properties.map((property) => (
+                              <span
+                                className={property.disabled ? "disabled-chip" : undefined}
+                                key={property.key}
+                              >
+                                {property.label}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="quiet-chip">No special properties</span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {!isLoading && products.length > 0 && (
+          <div className="product-table-footer" aria-live="polite">
+            Showing {filteredProducts.length} of {products.length} products
+            <span>
+              {isSyncing
+                ? "Refreshing the Faire product catalog…"
+                : syncSummary
+                  ? `${syncSummary.synced} Faire products · ${syncSummary.pageCount} ${syncSummary.pageCount === 1 ? "page" : "pages"}`
+                  : syncError
+                    ? "Reconnect Faire to refresh product details."
+                    : faireConnected
+                      ? "Faire is the read-only product source."
+                      : "Connect Faire to refresh product details."}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {editingProduct && (
+        <div className="product-editor-backdrop">
+          <div
+            id="product-editor"
+            className="product-editor"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="product-editor-heading"
+          >
+            <div className="product-editor-heading">
+              <div>
+                <span className="section-kicker">BookishBirdCo production details</span>
+                <h2 id="product-editor-heading">Edit metadata</h2>
+                <p id="product-editor-description">
+                  Update the extra details used when this product appears in an order.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                disabled={isSaving}
+                aria-label="Close product editor"
+              >
+                ×
+              </button>
+            </div>
+
+            <div
+              className="faire-product-summary"
+              aria-labelledby="faire-product-summary-heading"
+            >
+              <div className="faire-product-summary-heading">
+                <h3 id="faire-product-summary-heading">From Faire</h3>
+                <span>Read only</span>
+              </div>
+              <dl>
+                <div className="faire-summary-product">
+                  <dt>Product</dt>
+                  <dd>{editingProduct.productName}</dd>
+                </div>
+                <div>
+                  <dt>Status</dt>
+                  <dd>
+                    {sourceValueLabel(editingProduct.productStatus) || (
+                      <span className="muted-value">—</span>
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Type</dt>
+                  <dd>
+                    {editingProduct.productType || <span className="muted-value">—</span>}
+                  </dd>
+                </div>
+                <div className="faire-summary-id">
+                  <dt>Product ID</dt>
+                  <dd><code>{editingProduct.productId}</code></dd>
+                </div>
+              </dl>
+            </div>
+
+            <form onSubmit={saveProduct} aria-describedby="product-editor-description">
+              <div className="product-form-grid">
+                <label>
+                  <span>Material</span>
+                  <input name="material" defaultValue={editingProduct.material ?? ""} />
+                </label>
+                <label>
+                  <span>Subtype</span>
+                  <input name="subtype" defaultValue={editingProduct.subtype ?? ""} />
+                </label>
+              </div>
+
+              <fieldset className="property-fieldset">
+                <legend>Available properties</legend>
+                <label>
+                  <input
+                    name="hasStand"
+                    type="checkbox"
+                    defaultChecked={editingProduct.hasStand}
+                  />
+                  <span>Stand</span>
+                </label>
+                <label>
+                  <input
+                    name="hasSticker"
+                    type="checkbox"
+                    defaultChecked={editingProduct.hasSticker}
+                  />
+                  <span>Sticker</span>
+                </label>
+                <label>
+                  <input
+                    name="hasBacking"
+                    type="checkbox"
+                    defaultChecked={editingProduct.hasBacking}
+                  />
+                  <span>Backing</span>
+                </label>
+              </fieldset>
+
+              <div className="configured-limits">
+                <div className="configured-limits-heading">
+                  <div>
+                    <strong>Configured limits</strong>
+                    <span>Managed in Config</span>
+                  </div>
+                  <p>Matched by type or subtype and material.</p>
+                </div>
+                <div className="product-form-grid number-grid">
+                <label>
+                  <span>Max stand</span>
+                  <input
+                    type="number"
+                    value={editingProduct.maxStand ?? ""}
+                    placeholder="Disabled"
+                    readOnly={editingProduct.maxStand !== null}
+                    disabled={editingProduct.maxStand === null}
+                    aria-label="Configured maximum stand"
+                  />
+                </label>
+                <label>
+                  <span>Max backing</span>
+                  <input
+                    type="number"
+                    value={editingProduct.maxBacking ?? ""}
+                    placeholder="Disabled"
+                    readOnly={editingProduct.maxBacking !== null}
+                    disabled={editingProduct.maxBacking === null}
+                    aria-label="Configured maximum backing"
+                  />
+                </label>
+                <label>
+                  <span>Max words</span>
+                  <input
+                    type="number"
+                    value={editingProduct.maxWords ?? ""}
+                    placeholder="Disabled"
+                    readOnly={editingProduct.maxWords !== null}
+                    disabled={editingProduct.maxWords === null}
+                    aria-label="Configured maximum words"
+                  />
+                </label>
+                </div>
+              </div>
+
+              <p className="editor-note">
+                Material, subtype, and available properties are saved here. Faire details
+                stay unchanged, and production limits are managed centrally in Config.
+              </p>
+              <div className="product-editor-actions">
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  disabled={isSaving}
+                >
+                  Cancel
+                </button>
+                <button className="secondary-button" type="submit" disabled={isSaving}>
+                  {isSaving ? "Saving…" : "Save metadata"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
