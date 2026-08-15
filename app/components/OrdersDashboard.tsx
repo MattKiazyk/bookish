@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import {
   type KeyboardEvent,
   useCallback,
@@ -13,6 +14,7 @@ import type {
   ImportedOrder,
   ImportOrdersResponse,
 } from "@/lib/faire/types";
+import type { ManualOrder } from "@/lib/manual-orders/types";
 import {
   ProductMetadataManager,
   type ProductMetadataLoadState,
@@ -26,8 +28,15 @@ import {
   type OrderComponent,
   type OrderComponentSummary,
 } from "@/lib/orders/component-summary";
+import {
+  faireOrderToWorkspaceOrder,
+  manualOrderToWorkspaceOrder,
+  type WorkspaceOrder,
+  type WorkspaceOrderSource,
+} from "@/lib/orders/workspace-order";
 
-type OrderFilter = "ALL" | "NEW" | "OPEN" | "SHIPPED";
+type OrderFilter = "ALL" | "NEW" | "OPEN" | "SHIPPED" | "DRAFT";
+type OrderSourceFilter = "ALL" | WorkspaceOrderSource;
 type WorkspaceTab = "orders" | "products" | "config";
 const EMPTY_PRODUCT_METADATA: ProductMetadata[] = [];
 
@@ -35,6 +44,8 @@ interface OrdersDashboardProps {
   applicationConfigured: boolean;
   connectionConfigured: boolean;
   connectionSource?: "api_token" | "oauth" | "environment" | null;
+  initialManualOrders: ManualOrder[];
+  manualOrdersAuthorized: boolean;
   oauthError?: string | null;
   missingEnvironment: string[];
 }
@@ -43,7 +54,17 @@ const orderFilters: Array<{ value: OrderFilter; label: string }> = [
   { value: "OPEN", label: "In progress" },
   { value: "NEW", label: "New" },
   { value: "SHIPPED", label: "Shipped" },
+  { value: "DRAFT", label: "Drafts" },
   { value: "ALL", label: "All orders" },
+];
+
+const orderSourceFilters: Array<{
+  value: OrderSourceFilter;
+  label: string;
+}> = [
+  { value: "ALL", label: "All sources" },
+  { value: "faire", label: "Faire" },
+  { value: "manual", label: "Manual" },
 ];
 
 const componentLabels: Record<OrderComponent, string> = {
@@ -86,6 +107,7 @@ function statusLabel(status: string | null): string {
 }
 
 function statusTone(status: string | null): string {
+  if (status === "DRAFT") return "draft";
   if (status === "NEW") return "new";
   if (shippedStates.has(status ?? "")) return "shipped";
   if (status === "CANCELED") return "canceled";
@@ -94,7 +116,14 @@ function statusTone(status: string | null): string {
 
 function formatDate(value: string | null, includeTime = false): string {
   if (!value) return "Date unavailable";
-  const date = new Date(value);
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const date = dateOnly
+    ? new Date(
+        Number(dateOnly[1]),
+        Number(dateOnly[2]) - 1,
+        Number(dateOnly[3]),
+      )
+    : new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat(undefined, {
     month: "short",
@@ -121,7 +150,7 @@ function formatMoney(money: ImportedMoney | null): string {
   }
 }
 
-function orderName(order: ImportedOrder): string {
+function orderName(order: WorkspaceOrder): string {
   return (
     order.retailer.name ||
     order.shippingAddress?.company ||
@@ -130,29 +159,39 @@ function orderName(order: ImportedOrder): string {
   );
 }
 
-function orderLocation(order: ImportedOrder): string {
+function orderLocation(order: WorkspaceOrder): string {
   const address = order.shippingAddress;
   if (!address) return "Shipping location unavailable";
   const location = [address.city, address.region, address.countryCode].filter(Boolean);
   return location.length ? location.join(", ") : "Shipping location unavailable";
 }
 
-function orderMatchesFilter(order: ImportedOrder, filter: OrderFilter): boolean {
+function orderMatchesFilter(order: WorkspaceOrder, filter: OrderFilter): boolean {
   if (filter === "ALL") return true;
+  if (filter === "DRAFT") return order.state === "DRAFT";
   if (filter === "NEW") return order.state === "NEW";
   if (filter === "OPEN") return openStates.has(order.state ?? "");
   return shippedStates.has(order.state ?? "");
 }
 
-function orderMatchesSearch(order: ImportedOrder, query: string): boolean {
+function orderMatchesSearch(
+  order: WorkspaceOrder,
+  query: string,
+  productMetadataById: ReadonlyMap<string, ProductMetadata>,
+): boolean {
   if (!query) return true;
   const searchable = [
     order.id,
+    order.sourceId,
     order.displayId,
+    order.poNumber,
     orderName(order),
     orderLocation(order),
     ...order.items.flatMap((item) => [
       item.productName,
+      item.productId
+        ? productMetadataById.get(item.productId)?.productName
+        : null,
       item.variantName,
       item.sku,
       item.productId,
@@ -165,8 +204,8 @@ function orderMatchesSearch(order: ImportedOrder, query: string): boolean {
   return searchable.includes(query);
 }
 
-function orderTimestamp(order: ImportedOrder): number {
-  const value = order.updatedAt || order.createdAt;
+function orderTimestamp(order: WorkspaceOrder): number {
+  const value = order.orderDate || order.updatedAt || order.createdAt;
   const timestamp = value ? Date.parse(value) : Number.NaN;
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
@@ -175,10 +214,13 @@ export function OrdersDashboard({
   applicationConfigured,
   connectionConfigured,
   connectionSource,
+  initialManualOrders,
+  manualOrdersAuthorized,
   oauthError,
   missingEnvironment,
 }: OrdersDashboardProps) {
-  const [orders, setOrders] = useState<ImportedOrder[]>([]);
+  const [faireOrders, setFaireOrders] = useState<ImportedOrder[]>([]);
+  const [manualOrders] = useState<ManualOrder[]>(initialManualOrders);
   const [productMetadata, setProductMetadata] = useState<ProductMetadata[]>([]);
   const [productMetadataLoadState, setProductMetadataLoadState] =
     useState<ProductMetadataLoadState>(
@@ -193,6 +235,7 @@ export function OrdersDashboard({
   } | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("orders");
   const [filter, setFilter] = useState<OrderFilter>("OPEN");
+  const [sourceFilter, setSourceFilter] = useState<OrderSourceFilter>("ALL");
   const [search, setSearch] = useState("");
   const [isImporting, setIsImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -203,7 +246,21 @@ export function OrdersDashboard({
   const visibleProductMetadata = connectionConfigured
     ? productMetadata
     : EMPTY_PRODUCT_METADATA;
-
+  const orders = useMemo(
+    () =>
+      [
+        ...faireOrders.map(faireOrderToWorkspaceOrder),
+        ...manualOrders.map(manualOrderToWorkspaceOrder),
+      ].sort((left, right) => orderTimestamp(right) - orderTimestamp(left)),
+    [faireOrders, manualOrders],
+  );
+  const productMetadataById = useMemo(
+    () =>
+      new Map(
+        visibleProductMetadata.map((product) => [product.productId, product]),
+      ),
+    [visibleProductMetadata],
+  );
   const totalProductLines = useMemo(
     () => orders.reduce((total, order) => total + order.itemCount, 0),
     [orders],
@@ -217,16 +274,10 @@ export function OrdersDashboard({
     return orders.filter(
       (order) =>
         orderMatchesFilter(order, filter) &&
-        orderMatchesSearch(order, normalizedQuery),
+        (sourceFilter === "ALL" || order.source === sourceFilter) &&
+        orderMatchesSearch(order, normalizedQuery, productMetadataById),
     );
-  }, [filter, orders, search]);
-  const productMetadataById = useMemo(
-    () =>
-      new Map(
-        visibleProductMetadata.map((product) => [product.productId, product]),
-      ),
-    [visibleProductMetadata],
-  );
+  }, [filter, orders, productMetadataById, search, sourceFilter]);
   const unshippedOrders = useMemo(
     () => orders.filter(orderIsPendingShipment),
     [orders],
@@ -301,11 +352,7 @@ export function OrdersDashboard({
       }
 
       const imported = payload as ImportOrdersResponse;
-      setOrders(
-        [...imported.orders].sort(
-          (left, right) => orderTimestamp(right) - orderTimestamp(left),
-        ),
-      );
+      setFaireOrders(imported.orders);
       setImportSummary({
         importedAt: imported.importedAt,
         pageCount: imported.pageCount,
@@ -325,7 +372,7 @@ export function OrdersDashboard({
   const importButtonLabel = isImporting
     ? "Importing orders…"
     : connectionConfigured
-      ? orders.length
+      ? faireOrders.length
         ? "Refresh Faire orders"
         : "Import Faire orders"
       : applicationConfigured
@@ -454,7 +501,7 @@ export function OrdersDashboard({
         </div>
       </nav>
 
-      <h1 className="sr-only">Bring every Faire order you receive into focus.</h1>
+      <h1 className="sr-only">Bring every order into focus.</h1>
 
       <div className="workspace" id="workspace">
         <section
@@ -466,36 +513,47 @@ export function OrdersDashboard({
         >
           <div className="orders-header">
             <div className="orders-heading-copy">
-              <span className="section-kicker">Orders received</span>
-              <h2 id="orders-heading">Faire orders</h2>
+              <span className="section-kicker">Order workspace</span>
+              <h2 id="orders-heading">Orders</h2>
               <p className="orders-session-summary" aria-live="polite">
                 {orders.length > 0
-                  ? `${orders.length} ${orders.length === 1 ? "order" : "orders"} · ${totalProductLines} product ${totalProductLines === 1 ? "line" : "lines"} · ${totalUnits} ${totalUnits === 1 ? "unit" : "units"}`
-                  : "Orders load live from Faire and stay only in this browser tab for the current session."}
+                  ? `${orders.length} ${orders.length === 1 ? "order" : "orders"} · ${faireOrders.length} Faire · ${manualOrders.length} manual · ${totalProductLines} product ${totalProductLines === 1 ? "line" : "lines"} · ${totalUnits} ${totalUnits === 1 ? "unit" : "units"}`
+                  : manualOrdersAuthorized
+                    ? "Create a manual order or import live Faire orders to begin."
+                    : "Connect Faire with OAuth to load saved manual orders, or import live Faire orders with a configured connection."}
               </p>
             </div>
 
-            <div className="orders-import-control">
-              <button
-                className="primary-button compact"
-                type="button"
-                onClick={importOrders}
-                disabled={!connectionConfigured || isImporting}
+            <div className="orders-header-actions">
+              <Link
+                className="primary-button compact new-order-button"
+                href="/orders/new"
               >
-                {isImporting && <span className="button-spinner" aria-hidden="true" />}
-                <span>{importButtonLabel}</span>
-              </button>
-              <div className="import-announcer" aria-live="polite">
-                {isImporting && "Following Faire’s order pages securely…"}
-                {!isImporting && importSummary && !error && (
-                  <span>
-                    Updated {formatDate(importSummary.importedAt, true)} ·{" "}
-                    {importSummary.pageCount} {importSummary.pageCount === 1 ? "page" : "pages"}
-                  </span>
-                )}
-                {!isImporting && !importSummary && !error && connectionConfigured && (
-                  <span>Ready to load live orders.</span>
-                )}
+                New order
+              </Link>
+              <div className="orders-import-control">
+                <button
+                  className="primary-button compact import-orders-button"
+                  type="button"
+                  onClick={importOrders}
+                  disabled={!connectionConfigured || isImporting}
+                >
+                  {isImporting && <span className="button-spinner" aria-hidden="true" />}
+                  <span>{importButtonLabel}</span>
+                </button>
+                <div className="import-announcer" aria-live="polite">
+                  {isImporting && "Following Faire’s order pages securely…"}
+                  {!isImporting && importSummary && !error && (
+                    <span>
+                      Updated {formatDate(importSummary.importedAt, true)} ·{" "}
+                      {importSummary.pageCount}{" "}
+                      {importSummary.pageCount === 1 ? "page" : "pages"}
+                    </span>
+                  )}
+                  {!isImporting && !importSummary && !error && connectionConfigured && (
+                    <span>Ready to load live Faire orders.</span>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -531,18 +589,33 @@ export function OrdersDashboard({
           )}
 
           <div className="orders-toolbar">
-            <div className="filter-row" aria-label="Order filters">
-              {orderFilters.map((option) => (
-                <button
-                  className={`filter-button ${filter === option.value ? "active" : ""}`}
-                  type="button"
-                  key={option.value}
-                  aria-pressed={filter === option.value}
-                  onClick={() => setFilter(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
+            <div className="orders-filter-groups">
+              <div className="filter-row" aria-label="Order status filters">
+                {orderFilters.map((option) => (
+                  <button
+                    className={`filter-button ${filter === option.value ? "active" : ""}`}
+                    type="button"
+                    key={option.value}
+                    aria-pressed={filter === option.value}
+                    onClick={() => setFilter(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              <div className="source-filter-row" aria-label="Order source filters">
+                {orderSourceFilters.map((option) => (
+                  <button
+                    className={`source-filter-button ${sourceFilter === option.value ? "active" : ""}`}
+                    type="button"
+                    key={option.value}
+                    aria-pressed={sourceFilter === option.value}
+                    onClick={() => setSourceFilter(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
             </div>
             {orders.length > 0 && (
               <div className="orders-toolbar-end">
@@ -550,13 +623,13 @@ export function OrdersDashboard({
                   {filteredOrders.length} of {orders.length} orders
                 </span>
                 <label className="search-field">
-                  <span className="sr-only">Search imported orders</span>
+                  <span className="sr-only">Search orders</span>
                   <span aria-hidden="true">⌕</span>
                   <input
                     type="search"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Retailer, order, SKU or product"
+                    placeholder="Customer, order, PO, SKU or product"
                   />
                 </label>
               </div>
@@ -627,50 +700,52 @@ export function OrdersDashboard({
             <div className="empty-orbit" aria-hidden="true">
               <span className="empty-box">F</span>
             </div>
-            <span className="empty-kicker">
-              {connectionConfigured ? "A clean slate" : "One quick setup"}
-            </span>
-            <h3>
-              {connectionConfigured
-                ? "Your Faire orders will land here."
-                : "Connect Faire to begin importing."}
-            </h3>
+            <span className="empty-kicker">A clean slate</span>
+            <h3>Your orders will land here.</h3>
             <p>
-              {connectionConfigured
-                ? "Run the first import. We’ll organize orders by retailer and keep each product line easy to scan."
-                : applicationConfigured
-                  ? "Use Connect Faire in the navigation, approve read access, and you’ll return here ready to import."
-                  : "Add your Faire application ID and secret to the server environment, then restart the site."}
+              {manualOrdersAuthorized
+                ? "Create a manual order from your product catalog, or import live Faire orders."
+                : connectionConfigured
+                  ? "Import live Faire orders, or start a new order and connect with Faire OAuth to save it."
+                  : applicationConfigured
+                    ? "Connect Faire to load saved manual orders and import live orders, or start a new order now."
+                    : "Add your Faire application credentials to enable connection, or start a new order now."}
             </p>
-            {connectionConfigured ? (
-              <button
-                className="secondary-button"
-                type="button"
-                onClick={importOrders}
-                disabled={isImporting}
-              >
-                {importButtonLabel}
-              </button>
-            ) : applicationConfigured ? (
-              <a className="secondary-button" href="/api/faire/oauth/start">
-                Connect Faire
-              </a>
-            ) : (
-              <button className="secondary-button" type="button" disabled>
-                Add app credentials
-              </button>
-            )}
+            <div className="empty-state-actions">
+              <Link className="secondary-button new-order-empty-button" href="/orders/new">
+                New order
+              </Link>
+              {connectionConfigured ? (
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={importOrders}
+                  disabled={isImporting}
+                >
+                  {importButtonLabel}
+                </button>
+              ) : applicationConfigured ? (
+                <a className="secondary-button" href="/api/faire/oauth/start">
+                  Connect Faire
+                </a>
+              ) : (
+                <button className="secondary-button" type="button" disabled>
+                  Add app credentials
+                </button>
+              )}
+            </div>
           </div>
         ) : filteredOrders.length === 0 ? (
           <div className="no-results">
             <span aria-hidden="true">⌕</span>
             <h3>No orders match this view.</h3>
-            <p>Try another status or clear the search.</p>
+            <p>Try another status or source, or clear the search.</p>
             <button
               type="button"
               className="text-button"
               onClick={() => {
                 setFilter("ALL");
+                setSourceFilter("ALL");
                 setSearch("");
               }}
             >
@@ -685,26 +760,58 @@ export function OrdersDashboard({
                 productMetadataById,
               );
               const componentGroups = componentSummaryGroups(componentSummary);
+              const isManualOrder = order.source === "manual";
               return (
-              <article className="order-card" key={order.id}>
+              <article
+                className={`order-card ${isManualOrder ? "manual-order-card" : "faire-order-card"}`}
+                key={order.id}
+              >
                 <div className="order-card-header">
                   <div className="order-identity">
                     <div className="order-meta-row">
                       <span className={`order-status ${statusTone(order.state)}`}>
                         {statusLabel(order.state)}
                       </span>
+                      <span className={`order-source-badge ${order.source}`}>
+                        {isManualOrder ? "Manual" : "Faire"}
+                      </span>
                       <span className="order-number">
-                        Order {order.displayId || order.id}
+                        Order {order.displayId || order.sourceId}
                       </span>
                     </div>
                     <h3>{orderName(order)}</h3>
-                    <p>
-                      {orderLocation(order)} · Received {formatDate(order.createdAt)}
+                    <p className="order-context">
+                      {isManualOrder ? (
+                        <>
+                          Order date {formatDate(order.orderDate)}
+                          {order.poNumber && (
+                            <span className="manual-order-po">
+                              {" "}· PO {order.poNumber}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {orderLocation(order)} · Received {formatDate(order.createdAt)}
+                        </>
+                      )}
                     </p>
                   </div>
-                  <div className="order-totals">
-                    <span>{order.totalQuantity} units</span>
-                    <strong>{formatMoney(order.total || order.subtotal)}</strong>
+                  <div className="order-card-controls">
+                    <div className="order-totals">
+                      <span>{order.totalQuantity} units</span>
+                      {!isManualOrder && (
+                        <strong>{formatMoney(order.total || order.subtotal)}</strong>
+                      )}
+                    </div>
+                    {order.manualOrderId && (
+                      <Link
+                        className="manual-order-edit-link"
+                        href={`/orders/${encodeURIComponent(order.manualOrderId)}/edit`}
+                      >
+                        Edit order
+                      </Link>
+                    )}
                   </div>
                 </div>
 
@@ -763,21 +870,24 @@ export function OrdersDashboard({
                         const metadata = item.productId
                           ? productMetadataById.get(item.productId)
                           : undefined;
+                        const productName = metadata?.productName ?? item.productName;
+                        const productImageUrl =
+                          metadata?.productImageUrl ?? item.productImageUrl;
 
                         return (
                           <div className="line-item" key={item.id}>
-                            {metadata?.productImageUrl ? (
+                            {productImageUrl ? (
                               <Image
                                 alt=""
                                 className="line-item-product-image"
                                 height={48}
                                 sizes="48px"
-                                src={metadata.productImageUrl}
+                                src={productImageUrl}
                                 width={48}
                               />
                             ) : (
                               <div className="product-monogram" aria-hidden="true">
-                                {item.productName.charAt(0).toUpperCase() || "P"}
+                                {productName.charAt(0).toUpperCase() || "P"}
                               </div>
                             )}
                             <div className="product-copy">
@@ -789,26 +899,30 @@ export function OrdersDashboard({
                                     onClick={() => setRequestedProductId(metadata.productId)}
                                     aria-haspopup="dialog"
                                     aria-controls="product-editor"
-                                    aria-label={`Edit metadata for ${item.productName}`}
+                                    aria-label={`Edit metadata for ${productName}`}
                                   >
-                                    <span>{item.productName}</span>
+                                    <span>{productName}</span>
                                     <span aria-hidden="true">Edit →</span>
                                   </button>
                                 ) : (
-                                  <h4>{item.productName}</h4>
+                                  <h4>{productName}</h4>
                                 )}
-                                <span className="line-price">
-                                  {formatMoney(item.totalPrice || item.unitPrice)}
-                                </span>
+                                {!isManualOrder && (
+                                  <span className="line-price">
+                                    {formatMoney(item.totalPrice || item.unitPrice)}
+                                  </span>
+                                )}
                               </div>
-                              <p>
-                                {[item.variantName, item.sku ? `SKU ${item.sku}` : null]
-                                  .filter(Boolean)
-                                  .join(" · ") || "No variant details"}
-                              </p>
+                              {!isManualOrder && (
+                                <p>
+                                  {[item.variantName, item.sku ? `SKU ${item.sku}` : null]
+                                    .filter(Boolean)
+                                    .join(" · ") || "No variant details"}
+                                </p>
+                              )}
                               <div className="product-facts">
                                 <span>Qty {item.quantity}</span>
-                                <span>{statusLabel(item.state)}</span>
+                                {item.state && <span>{statusLabel(item.state)}</span>}
                                 {item.productId && <span>Product {item.productId}</span>}
                                 {item.variantId && <span>Variant {item.variantId}</span>}
                               </div>
@@ -856,7 +970,7 @@ export function OrdersDashboard({
                                 </p>
                               ) : (
                                 <p className="order-product-meta-missing">
-                                  No custom metadata for this Faire product ID.
+                                  No custom metadata for this product ID.
                                 </p>
                               )}
                               {item.customizations.length > 0 && (
@@ -873,7 +987,7 @@ export function OrdersDashboard({
                         );
                       })
                     ) : (
-                      <p className="missing-items">Faire returned no product lines for this order.</p>
+                      <p className="missing-items">This order has no product lines.</p>
                     )}
                   </div>
                 </details>

@@ -1,6 +1,8 @@
 import { headers } from "next/headers";
 import { OrdersDashboard } from "./components/OrdersDashboard";
 import { readFaireAccessTokenFromCookieHeader } from "@/lib/faire/oauth";
+import type { ManualOrder } from "@/lib/manual-orders/types";
+import { verifyFaireOAuthRequestAuthorization } from "@/lib/product-meta/catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +19,27 @@ const oauthErrorMessages: Record<string, string> = {
   connection_failed:
     "Faire could not finish the connection. Check the callback URL and try again.",
 };
+
+function isLoopbackRequestHost(requestHeaders: Headers): boolean {
+  const forwardedHost = requestHeaders
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim();
+  const host = forwardedHost || requestHeaders.get("host");
+  if (!host) return false;
+
+  try {
+    const hostname = new URL(`http://${host}`).hostname.toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
 
 export default async function Home({ searchParams }: HomeProps) {
   const applicationConfigured = Boolean(
@@ -54,12 +77,46 @@ export default async function Home({ searchParams }: HomeProps) {
     ? oauthErrorMessages[oauthErrorCode] ??
       "Faire could not finish the connection. Please try again."
     : null;
+  let initialManualOrders: ManualOrder[] = [];
+  let manualOrdersAuthorized = false;
+  const developmentManualOrderFallbackConfigured = Boolean(
+    process.env.NODE_ENV === "development" &&
+      environmentAccessToken &&
+      isLoopbackRequestHost(requestHeaders),
+  );
+
+  if (cookieAccessToken || developmentManualOrderFallbackConfigured) {
+    const authorizationHeaders = new Headers();
+    const cookieHeader = requestHeaders.get("cookie");
+    if (cookieHeader) authorizationHeaders.set("Cookie", cookieHeader);
+
+    try {
+      await verifyFaireOAuthRequestAuthorization(
+        new Request("http://localhost/", { headers: authorizationHeaders }),
+      );
+      manualOrdersAuthorized = true;
+    } catch {
+      // A credential candidate is not enough to expose persisted manual orders.
+      // Faire must confirm it on every server-rendered list load. Production and
+      // test accept only a browser OAuth cookie; development may use the explicit
+      // OAuth environment-token fallback implemented by the catalog helper.
+    }
+  }
+
+  if (manualOrdersAuthorized) {
+    // Keep this import after live OAuth verification so an unauthorized request
+    // cannot initialize or query the manual-order database store.
+    const { listManualOrders } = await import("@/lib/manual-orders/store");
+    initialManualOrders = await listManualOrders();
+  }
 
   return (
     <OrdersDashboard
       applicationConfigured={applicationConfigured}
       connectionConfigured={connectionSource !== null}
       connectionSource={connectionSource}
+      initialManualOrders={initialManualOrders}
+      manualOrdersAuthorized={manualOrdersAuthorized}
       missingEnvironment={missingEnvironment}
       oauthError={oauthError}
     />

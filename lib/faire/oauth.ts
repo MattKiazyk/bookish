@@ -271,6 +271,22 @@ export function readCookieValue(
   return undefined;
 }
 
+export function hasFaireAccessTokenCookie(cookieHeader: string | null): boolean {
+  if (!cookieHeader) return false;
+
+  const tokenCookieNames = new Set([
+    FAIRE_OAUTH_TOKEN_COOKIE,
+    LEGACY_FAIRE_OAUTH_TOKEN_COOKIE,
+  ]);
+
+  return cookieHeader.split(";").some((part) => {
+    const separator = part.indexOf("=");
+    return (
+      separator >= 0 && tokenCookieNames.has(part.slice(0, separator).trim())
+    );
+  });
+}
+
 function serializeCookie(
   name: string,
   value: string,

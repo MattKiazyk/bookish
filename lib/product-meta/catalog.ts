@@ -1,9 +1,14 @@
 import {
   FaireImportError,
   fetchFaireProducts,
+  fetchFaireProductsWithOAuth,
   verifyFaireAuthorization,
+  verifyFaireOAuthAuthorization,
 } from "@/lib/faire/client";
-import { readFaireAccessTokenFromCookieHeader } from "@/lib/faire/oauth";
+import {
+  hasFaireAccessTokenCookie,
+  readFaireAccessTokenFromCookieHeader,
+} from "@/lib/faire/oauth";
 import {
   PRODUCT_META_NO_STORE_HEADERS,
   ProductMetadataHttpError,
@@ -17,27 +22,58 @@ import type {
   FaireProductSource,
 } from "@/lib/faire/types";
 
-interface CurrentFaireProductCatalog {
+export interface CurrentFaireProductCatalog {
   colors: ProductColorOption[];
   feed: FaireProductsResponse;
   products: ProductMetadata[];
 }
 
-interface LoadCurrentFaireProductCatalogOptions {
+export interface LoadCurrentFaireProductCatalogOptions {
   requiredProductId?: string;
 }
 
-/**
- * Loads the current catalog from Faire before touching the metadata database.
- * The store enriches and persists matching products, but Faire exclusively
- * controls catalog membership and all Faire-owned product fields.
- */
-export async function loadCurrentFaireProductCatalog(
-  request: Request,
-  options: LoadCurrentFaireProductCatalogOptions = {},
-): Promise<CurrentFaireProductCatalog> {
-  const feed = await loadCurrentFaireProductFeed(request);
+function isLoopbackRequest(request: Request): boolean {
+  try {
+    const hostname = new URL(request.url).hostname.toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
 
+function developmentManualOrderOAuthAccessToken(
+  request: Request,
+): string | null {
+  if (process.env.NODE_ENV !== "development" || !isLoopbackRequest(request)) {
+    return null;
+  }
+  return process.env.FAIRE_OAUTH_ACCESS_TOKEN?.trim() || null;
+}
+
+async function withManualOrderOAuthAccessToken<T>(
+  request: Request,
+  operation: (accessToken: string | null) => Promise<T>,
+): Promise<T> {
+  const cookieHeader = request.headers.get("Cookie");
+  if (hasFaireAccessTokenCookie(cookieHeader)) {
+    const cookieAccessToken = await readFaireAccessTokenFromCookieHeader(
+      cookieHeader,
+    );
+    return operation(cookieAccessToken);
+  }
+
+  return operation(developmentManualOrderOAuthAccessToken(request));
+}
+
+async function enrichCurrentFaireProductCatalog(
+  feed: FaireProductsResponse,
+  options: LoadCurrentFaireProductCatalogOptions,
+): Promise<CurrentFaireProductCatalog> {
   if (
     options.requiredProductId &&
     !feed.products.some(
@@ -65,6 +101,42 @@ export async function loadCurrentFaireProductCatalog(
 }
 
 /**
+ * Loads the current catalog from Faire before touching the metadata database.
+ * The store enriches and persists matching products, but Faire exclusively
+ * controls catalog membership and all Faire-owned product fields.
+ */
+export async function loadCurrentFaireProductCatalog(
+  request: Request,
+  options: LoadCurrentFaireProductCatalogOptions = {},
+): Promise<CurrentFaireProductCatalog> {
+  const feed = await loadCurrentFaireProductFeed(request);
+  return enrichCurrentFaireProductCatalog(feed, options);
+}
+
+/**
+ * Loads and persists the current Faire catalog using the encrypted OAuth
+ * cookie on this request. Local loopback development may fall back to the
+ * explicit OAuth environment token when no OAuth cookie is present. Production
+ * and test remain cookie-only, and the Faire API token is never accepted for
+ * manual-order authorization.
+ */
+export async function loadCurrentFaireOAuthProductCatalog(
+  request: Request,
+  options: LoadCurrentFaireProductCatalogOptions = {},
+): Promise<CurrentFaireProductCatalog> {
+  const feed = await loadCurrentFaireOAuthProductFeed(request);
+  return enrichCurrentFaireProductCatalog(feed, options);
+}
+
+export async function loadCurrentFaireOAuthProductFeed(
+  request: Request,
+): Promise<FaireProductsResponse> {
+  return withManualOrderOAuthAccessToken(request, (accessToken) =>
+    fetchFaireProductsWithOAuth(accessToken),
+  );
+}
+
+/**
  * Verifies the request's Faire authorization by loading the current feed.
  * Call this before importing or querying any protected database store.
  */
@@ -84,6 +156,20 @@ export async function verifyFaireRequestAuthorization(
     request.headers.get("Cookie"),
   );
   await verifyFaireAuthorization(oauthAccessToken);
+}
+
+/**
+ * Verifies manual-order authorization with Faire. Local loopback development
+ * may fall back to FAIRE_OAUTH_ACCESS_TOKEN only when no OAuth cookie is
+ * present. Production and test remain cookie-only. FAIRE_ACCESS_TOKEN is never
+ * accepted here.
+ */
+export async function verifyFaireOAuthRequestAuthorization(
+  request: Request,
+): Promise<void> {
+  await withManualOrderOAuthAccessToken(request, (accessToken) =>
+    verifyFaireOAuthAuthorization(accessToken),
+  );
 }
 
 export function findFaireProductSource(

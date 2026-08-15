@@ -22,6 +22,13 @@
       "when": 1786802639087,
       "tag": "0002_overrated_maestro",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1786820531223,
+      "tag": "0003_yummy_katie_power",
+      "breakpoints": true
     }
   ]
 }

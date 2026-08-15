@@ -1,4 +1,13 @@
-import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  check,
+  index,
+  integer,
+  pgTable,
+  text,
+} from "drizzle-orm/pg-core";
 
 export const productMetadata = pgTable("product_metadata", {
   productId: text("product_id").primaryKey(),
@@ -34,3 +43,53 @@ export const productPropertyConfig = pgTable("product_property_config", {
   maxWords: integer("max_words"),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const manualOrder = pgTable(
+  "manual_order",
+  {
+    id: text("id").primaryKey(),
+    displayId: text("display_id").notNull().unique(),
+    customerName: text("customer_name").notNull(),
+    orderDate: text("order_date").notNull(),
+    poNumber: text("po_number"),
+    status: text("status").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("manual_order_order_date_idx").on(table.orderDate),
+    index("manual_order_updated_at_idx").on(table.updatedAt),
+    check(
+      "manual_order_customer_name_nonempty",
+      sql`length(btrim(${table.customerName})) > 0`,
+    ),
+    check(
+      "manual_order_status_valid",
+      sql`${table.status} IN ('DRAFT', 'NEW', 'PROCESSING', 'BACKORDERED', 'PENDING_RETAILER_CONFIRMATION', 'PRE_TRANSIT', 'IN_TRANSIT', 'DELIVERED', 'CANCELED')`,
+    ),
+  ],
+);
+
+export const manualOrderItem = pgTable(
+  "manual_order_item",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => manualOrder.id, { onDelete: "cascade" }),
+    productId: text("product_id")
+      .notNull()
+      .references(() => productMetadata.productId),
+    quantity: bigint("quantity", { mode: "number" }).notNull(),
+    position: integer("position").notNull(),
+  },
+  (table) => [
+    index("manual_order_item_order_position_idx").on(
+      table.orderId,
+      table.position,
+    ),
+    index("manual_order_item_product_id_idx").on(table.productId),
+    check("manual_order_item_quantity_positive", sql`${table.quantity} > 0`),
+    check("manual_order_item_position_nonnegative", sql`${table.position} >= 0`),
+  ],
+);

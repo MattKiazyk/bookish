@@ -28,6 +28,8 @@ interface FaireConfiguration {
   maxPages: number;
 }
 
+type FaireAuthenticationMode = "configured" | "oauth_cookie";
+
 let importInProgress = false;
 
 export class FaireImportError extends Error {
@@ -90,24 +92,21 @@ function readOptionalApiAccessToken(): string | null {
 function readFaireConfiguration(
   oauthAccessTokenOverride: string | null,
   resource: "orders" | "products" = "orders",
+  authenticationMode: FaireAuthenticationMode = "configured",
 ): FaireConfiguration {
-  const apiAccessToken = readOptionalApiAccessToken();
   let authenticationHeaders: Record<string, string>;
 
-  if (apiAccessToken) {
-    authenticationHeaders = {
-      "X-FAIRE-ACCESS-TOKEN": apiAccessToken,
-    };
-  } else {
-    const oauthAccessToken =
-      oauthAccessTokenOverride?.trim() ||
-      process.env.FAIRE_OAUTH_ACCESS_TOKEN?.trim();
-    if (!oauthAccessToken) {
+  if (authenticationMode === "oauth_cookie") {
+    const oauthAccessToken = oauthAccessTokenOverride?.trim();
+    if (
+      !oauthAccessToken ||
+      oauthAccessToken.length > MAX_ACCESS_TOKEN_LENGTH ||
+      oauthAccessToken.includes("\r") ||
+      oauthAccessToken.includes("\n")
+    ) {
       throw new FaireImportError(
-        "FAIRE_NOT_CONNECTED",
-        resource === "orders"
-          ? "Add a Faire API token or connect Faire before importing orders."
-          : "Add a Faire API token or connect Faire before loading products.",
+        "FAIRE_OAUTH_REQUIRED",
+        "Connect Faire with OAuth before accessing manual orders.",
         401,
       );
     }
@@ -122,6 +121,37 @@ function readFaireConfiguration(
         `${applicationId}:${applicationSecret}`,
       ),
     };
+  } else {
+    const apiAccessToken = readOptionalApiAccessToken();
+    if (apiAccessToken) {
+      authenticationHeaders = {
+        "X-FAIRE-ACCESS-TOKEN": apiAccessToken,
+      };
+    } else {
+      const oauthAccessToken =
+        oauthAccessTokenOverride?.trim() ||
+        process.env.FAIRE_OAUTH_ACCESS_TOKEN?.trim();
+      if (!oauthAccessToken) {
+        throw new FaireImportError(
+          "FAIRE_NOT_CONNECTED",
+          resource === "orders"
+            ? "Add a Faire API token or connect Faire before importing orders."
+            : "Add a Faire API token or connect Faire before loading products.",
+          401,
+        );
+      }
+
+      const applicationId = requireEnvironmentValue("FAIRE_APPLICATION_ID");
+      const applicationSecret = requireEnvironmentValue(
+        "FAIRE_APPLICATION_SECRET",
+      );
+      authenticationHeaders = {
+        "X-FAIRE-OAUTH-ACCESS-TOKEN": oauthAccessToken,
+        "X-FAIRE-APP-CREDENTIALS": encodeBase64Utf8(
+          `${applicationId}:${applicationSecret}`,
+        ),
+      };
+    }
   }
 
   const configuredBaseUrl =
@@ -426,12 +456,14 @@ export async function importFaireOrders(
   }
 }
 
-export async function fetchFaireProducts(
-  oauthAccessTokenOverride: string | null = null,
+async function runFaireProductFetch(
+  oauthAccessTokenOverride: string | null,
+  authenticationMode: FaireAuthenticationMode,
 ): Promise<FaireProductsResponse> {
   const configuration = readFaireConfiguration(
     oauthAccessTokenOverride,
     "products",
+    authenticationMode,
   );
   const productsById = new Map<string, FaireProductSource>();
   const requestedCursors = new Set<string>();
@@ -506,6 +538,22 @@ export async function fetchFaireProducts(
   };
 }
 
+export async function fetchFaireProducts(
+  oauthAccessTokenOverride: string | null = null,
+): Promise<FaireProductsResponse> {
+  return runFaireProductFetch(oauthAccessTokenOverride, "configured");
+}
+
+/**
+ * Loads products using only the explicitly supplied browser OAuth token.
+ * Server-wide API and OAuth environment tokens are intentionally ignored.
+ */
+export async function fetchFaireProductsWithOAuth(
+  oauthAccessToken: string | null,
+): Promise<FaireProductsResponse> {
+  return runFaireProductFetch(oauthAccessToken, "oauth_cookie");
+}
+
 /**
  * Confirms that the configured credentials can access Faire products without
  * loading or persisting the catalog. This is used to protect metadata-only
@@ -517,6 +565,26 @@ export async function verifyFaireAuthorization(
   const configuration = readFaireConfiguration(
     oauthAccessTokenOverride,
     "products",
+  );
+  const response = await fetchFairePage(
+    new URL(`${configuration.baseUrl}/products`),
+    configuration,
+    "products",
+  );
+  await response.body?.cancel();
+}
+
+/**
+ * Verifies only an explicitly supplied browser OAuth token. Environment
+ * credentials never satisfy this check.
+ */
+export async function verifyFaireOAuthAuthorization(
+  oauthAccessToken: string | null,
+): Promise<void> {
+  const configuration = readFaireConfiguration(
+    oauthAccessToken,
+    "products",
+    "oauth_cookie",
   );
   const response = await fetchFairePage(
     new URL(`${configuration.baseUrl}/products`),

@@ -1,12 +1,12 @@
 # BookishBirdCo
 
-BookishBirdCo is a Next.js Faire brand-order workspace. It loads orders and the product catalog live from Faire, while PostgreSQL persists the BookishBirdCo production metadata that must survive between sessions.
+BookishBirdCo is a Next.js Faire brand-order workspace. It loads Faire orders and the product catalog live from Faire, while PostgreSQL persists BookishBirdCo production metadata and manually created orders that must survive between sessions.
 
 ## Runtime and database
 
-The app is built for Vercel with the standard Next.js App Router. Product metadata is stored through the standard PostgreSQL driver, which works with both local Postgres and a managed Neon database; orders and Faire credentials are never written to that database. Faire remains authoritative for catalog membership and the read-only product fields shown by the app.
+The app is built for Vercel with the standard Next.js App Router. Product metadata and manual orders are stored through the standard PostgreSQL driver, which works with both local Postgres and a managed Neon database. Imported Faire orders remain session-only, and Faire credentials are never written to PostgreSQL. Faire remains authoritative for catalog membership and the read-only product fields shown by the app.
 
-After an authorized Faire product load (or the first authorized Config request), the app creates its three tables if they do not exist and inserts the checked-in metadata, property-rule, and color seeds. Seeded or stale database rows never create catalog products: they are used only when their product IDs are present in the current Faire response. Initialization is idempotent, so a brand-new database only needs a valid `DATABASE_URL`; no D1 migration or data conversion is required.
+After an authorized Faire product load (or the first authorized Config request), the app creates its product and manual-order tables if they do not exist and inserts the checked-in metadata, property-rule, and color seeds. Seeded or stale database rows never create catalog products: they are used only when their product IDs are present in the current Faire response. Initialization is idempotent, so a brand-new database only needs a valid `DATABASE_URL`; no D1 migration or data conversion is required.
 
 ## Local setup
 
@@ -68,6 +68,14 @@ Faire-owned product ID, name, status, type, and first catalog image come from a 
 
 On the Orders tab, each order card totals stands, backings, and words by color. Every configured component contributes the ordered product quantity, including words, so five units of a product configured with a words color appears as five words.
 
+## Manual orders
+
+The Orders tab also lists manual orders saved in PostgreSQL. Select **New order** to open the dedicated order editor, search the current Published Faire catalog, and add one or more top-level products. Duplicate product lines are supported, and every line has an independently editable positive whole-number quantity. Manual orders do not contain prices.
+
+Customer name and order date are required, while the PO number is optional. A new order can be saved as a draft with no product lines or created in Processing with at least one line. Saved manual orders can be reopened to update their fields, products, quantities, and status, or deleted entirely. Product names, images, and production metadata always come from the latest stored Faire product record rather than an order-time snapshot.
+
+Manual-order pages and APIs require a valid Faire OAuth cookie in production. During local `next dev` use on a loopback URL, `FAIRE_OAUTH_ACCESS_TOKEN` may authorize manual orders when no browser OAuth cookie is present; `FAIRE_ACCESS_TOKEN` is never accepted for this purpose. Manual orders are shared by everyone who signs in to the deployment through Faire OAuth. Drafts are visible in the order list but excluded from unshipped production totals; the status and source filters can be combined to isolate manual records.
+
 The checked-in seed contains metadata for 195 Faire product IDs, including the spreadsheet-derived `street` subtype assignments, plus the four initial Config rules. Only IDs present in the current Faire catalog are displayed, and their custom metadata is preserved when Faire source fields refresh.
 
 Use **Export metadata** to make a portable backup and **Import metadata** to merge it into another deployment. Both operations require a successful Faire catalog load. Imports apply custom metadata only to product IDs in the current Faire catalog, so a backup cannot establish catalog membership or replace Faire-owned fields. Exports never contain orders, connection strings, or Faire credentials. Version 1 and version 2 exports remain importable.
@@ -75,7 +83,7 @@ Use **Export metadata** to make a portable backup and **Import metadata** to mer
 ## Optional environment settings
 
 - `FAIRE_ACCESS_TOKEN` uses a brand-portal API key instead of OAuth.
-- `FAIRE_OAUTH_ACCESS_TOKEN` skips the Connect Faire flow when you already have an OAuth token.
+- `FAIRE_OAUTH_ACCESS_TOKEN` skips the Connect Faire flow when you already have an OAuth token and can authorize manual orders only during loopback `next dev` use.
 - `FAIRE_OAUTH_COOKIE_KEY` supplies a dedicated high-entropy key for OAuth-cookie encryption. When omitted, the app derives a domain-separated key from the application secret.
 - `FAIRE_IMPORT_MAX_PAGES` limits the cursor pages processed by one import; the default is 100.
 - `FAIRE_API_BASE_URL` defaults to `https://www.faire.com/external-api/v2`.

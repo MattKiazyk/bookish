@@ -22,6 +22,7 @@ export interface OrderComponentSummary {
 }
 
 const excludedProductionSummaryStates = new Set([
+  "DRAFT",
   "PRE_TRANSIT",
   "IN_TRANSIT",
   "DELIVERED",
