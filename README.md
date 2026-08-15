@@ -24,6 +24,25 @@ Set the Postgres connection string in `.env.local`:
 DATABASE_URL=postgresql://user:password@host/database?sslmode=require
 ```
 
+### Site password gate
+
+Set both required site-access values in `.env.local` and in every Vercel environment:
+
+```dotenv
+SITE_PASSWORD=choose_a_strong_site_password
+SITE_SESSION_SECRET=use_a_separate_high_entropy_signing_secret
+```
+
+Generate the signing secret with:
+
+```bash
+openssl rand -base64 32
+```
+
+Keep both values server-only. The signing secret must contain at least 32 characters and must differ from the site password; do not reuse either value or any Faire credential for another purpose. The app fails closed when either value is missing, blank, undersized, or reused: protected content does not become publicly accessible because of incomplete configuration.
+
+The password gate runs ahead of every application page and API, including the Faire OAuth start, callback, and disconnect routes. Only the unlock flow and the minimal static/framework assets required to render it are public. A successful unlock creates a signed, `HttpOnly` session cookie; the password itself is not stored in the browser. The session has a 30-day sliding lifetime that renews as the authenticated browser continues to use the app. Rotating either `SITE_PASSWORD` or `SITE_SESSION_SECRET` invalidates existing sessions and requires every browser to unlock again.
+
 For OAuth mode, also add the Faire credentials and exact callback URL:
 
 ```dotenv
@@ -58,7 +77,7 @@ npm run deploy:production
 
 The login command prints a Vercel device URL instead of opening the default browser automatically. Open that URL in a clean browser session, sign in specifically as `mattkiazyk-3452`, confirm the account before approving, and then run `npm run vercel:whoami`. The login and link steps are needed once per checkout. Preview and production commands are pinned to Vercel CLI 59.1.3 and explicitly scoped to the BookishBirdCo team and project.
 
-Add a Postgres integration such as [Neon from the Vercel Marketplace](https://vercel.com/marketplace/neon), then add the Faire variables from `.env.example` to the Vercel project. For OAuth, production must use `FAIRE_OAUTH_REDIRECT_URL=https://tracking.bookishbirdco.com/api/faire/oauth/callback`. The first authorized visit to Products or Config creates and seeds the clean database automatically.
+Add a Postgres integration such as [Neon from the Vercel Marketplace](https://vercel.com/marketplace/neon), then add the required site-access values and Faire variables from `.env.example` to the Vercel project. For OAuth, production must use `FAIRE_OAUTH_REDIRECT_URL=https://tracking.bookishbirdco.com/api/faire/oauth/callback`. The first authorized visit to Products or Config creates and seeds the clean database automatically.
 
 Vercel no longer offers a separate first-party Vercel Postgres product; new Postgres databases are connected through Marketplace providers. A pooled Neon `DATABASE_URL` works with the same driver used for local development.
 
@@ -88,7 +107,7 @@ Use **Export metadata** to make a portable backup and **Import metadata** to mer
 - `FAIRE_IMPORT_MAX_PAGES` limits the cursor pages processed by one import; the default is 100.
 - `FAIRE_API_BASE_URL` defaults to `https://www.faire.com/external-api/v2`.
 
-Keep `.env.local` private and do not use `NEXT_PUBLIC_` for database or Faire secrets.
+Keep `.env.local` private and do not use `NEXT_PUBLIC_` for the site password, session signing secret, database URL, or Faire secrets.
 
 ## API scope
 
