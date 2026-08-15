@@ -16,8 +16,9 @@ import {
 } from "../lib/product-meta/validation.ts";
 import { PATCH as patchConfig } from "../app/api/products/config/route.ts";
 import {
+  orderIsPendingShipment,
   summarizeOrderComponents,
-  summarizeOrderSheetRequirements,
+  summarizeOrdersComponents,
 } from "../lib/orders/component-summary.ts";
 
 const seed = JSON.parse(
@@ -221,72 +222,33 @@ test("groups order component quantities by configured color", () => {
       quantity: 3,
     },
   ]);
-});
 
-test("calculates printing sheets by color and metadata configuration", () => {
-  const metadata = new Map([
+  const combined = summarizeOrdersComponents(
     [
-      "p_acrylic",
-      sampleProduct({
-        productId: "p_acrylic",
-        productName: "Acrylic stand",
-        standColor: "White",
-        maxStand: 9,
-      }),
+      { items: [{ productId: "p_one", quantity: 2 }] },
+      {
+        items: [
+          { productId: "p_two", quantity: 3 },
+          { productId: "p_two", quantity: 1 },
+        ],
+      },
     ],
-    [
-      "p_wood",
-      sampleProduct({
-        productId: "p_wood",
-        productName: "Wood stand",
-        material: "wood",
-        subtype: null,
-        standColor: "white",
-        maxStand: 5,
-      }),
-    ],
-    [
-      "p_missing",
-      sampleProduct({
-        productId: "p_missing",
-        productName: "Backing without maximum",
-        hasStand: false,
-        backingColor: "Red",
-        maxBacking: null,
-      }),
-    ],
-  ]);
-  const requirements = summarizeOrderSheetRequirements(
-    {
-      items: [
-        { productId: "p_acrylic", quantity: 12 },
-        { productId: "p_wood", quantity: 6 },
-        { productId: "p_missing", quantity: 4 },
-      ],
-    },
     metadata,
   );
+  assert.deepEqual(combined.stand, [{ color: "White", quantity: 6 }]);
+  assert.deepEqual(combined.missing.backing, [
+    { productId: "p_two", productName: "Test product", quantity: 4 },
+  ]);
+});
 
-  assert.equal(requirements.stand.length, 1);
-  assert.equal(requirements.stand[0].color, "White");
-  assert.equal(requirements.stand[0].quantity, 18);
-  assert.equal(requirements.stand[0].sheets, 4);
-  assert.deepEqual(
-    requirements.stand[0].configurations.map((configuration) => ({
-      material: configuration.material,
-      quantity: configuration.quantity,
-      maximumPerSheet: configuration.maximumPerSheet,
-      sheets: configuration.sheets,
-    })),
-    [
-      { material: "wood", quantity: 6, maximumPerSheet: 5, sheets: 2 },
-      { material: "acrylic", quantity: 12, maximumPerSheet: 9, sheets: 2 },
-    ],
-  );
-  assert.equal(requirements.backing[0].color, "Red");
-  assert.equal(requirements.backing[0].quantity, 4);
-  assert.equal(requirements.backing[0].sheets, null);
-  assert.equal(requirements.backing[0].configurations[0].maximumPerSheet, null);
+test("keeps only orders still pending shipment in the global summary", () => {
+  assert.equal(orderIsPendingShipment({ state: "NEW" }), true);
+  assert.equal(orderIsPendingShipment({ state: "PROCESSING" }), true);
+  assert.equal(orderIsPendingShipment({ state: "BACKORDERED" }), true);
+  assert.equal(orderIsPendingShipment({ state: "PRE_TRANSIT" }), false);
+  assert.equal(orderIsPendingShipment({ state: "IN_TRANSIT" }), false);
+  assert.equal(orderIsPendingShipment({ state: "DELIVERED" }), false);
+  assert.equal(orderIsPendingShipment({ state: "CANCELED" }), false);
 });
 
 test("derives nullable limits with subtype precedence", () => {

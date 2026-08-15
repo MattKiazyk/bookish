@@ -17,10 +17,11 @@ import { ProductMetadataManager } from "@/app/components/ProductMetadataManager"
 import { PropertyConfigManager } from "@/app/components/PropertyConfigManager";
 import type { ProductMetadata } from "@/lib/product-meta/types";
 import {
+  orderIsPendingShipment,
   summarizeOrderComponents,
-  summarizeOrderSheetRequirements,
+  summarizeOrdersComponents,
   type OrderComponent,
-  type OrderSheetRequirementConfiguration,
+  type OrderComponentSummary,
 } from "@/lib/orders/component-summary";
 
 type OrderFilter = "ALL" | "NEW" | "OPEN" | "SHIPPED";
@@ -46,6 +47,17 @@ const componentLabels: Record<OrderComponent, string> = {
   backing: "Backings",
   words: "Words",
 };
+
+function componentSummaryGroups(summary: OrderComponentSummary) {
+  return (Object.entries(componentLabels) as Array<[OrderComponent, string]>)
+    .map(([key, label]) => ({
+      key,
+      label,
+      totals: summary[key],
+      missingProducts: summary.missing[key],
+    }))
+    .filter((group) => group.totals.length > 0 || group.missingProducts.length > 0);
+}
 
 const workspaceTabs: Array<{ value: WorkspaceTab; label: string }> = [
   { value: "orders", label: "Orders" },
@@ -155,15 +167,6 @@ function orderTimestamp(order: ImportedOrder): number {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
-function requirementConfigurationLabel(
-  requirement: OrderSheetRequirementConfiguration,
-): string {
-  return [
-    requirement.subtype || requirement.productType || "Product type unavailable",
-    requirement.material || "Material unavailable",
-  ].join(" · ");
-}
-
 export function OrdersDashboard({
   applicationConfigured,
   connectionConfigured,
@@ -180,7 +183,7 @@ export function OrdersDashboard({
     useState(0);
   const [requestedProductId, setRequestedProductId] = useState<string | null>(null);
   const [missingComponentDialog, setMissingComponentDialog] = useState<{
-    orderId: string;
+    orderId: string | null;
     component: OrderComponent;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("orders");
@@ -213,20 +216,36 @@ export function OrdersDashboard({
     () => new Map(productMetadata.map((product) => [product.productId, product])),
     [productMetadata],
   );
+  const unshippedOrders = useMemo(
+    () => orders.filter(orderIsPendingShipment),
+    [orders],
+  );
+  const unshippedComponentSummary = useMemo(
+    () => summarizeOrdersComponents(unshippedOrders, productMetadataById),
+    [productMetadataById, unshippedOrders],
+  );
+  const unshippedComponentGroups = useMemo(
+    () => componentSummaryGroups(unshippedComponentSummary),
+    [unshippedComponentSummary],
+  );
   const missingComponentDialogData = useMemo(() => {
     if (!missingComponentDialog) return null;
-    const order = orders.find((candidate) => candidate.id === missingComponentDialog.orderId);
-    if (!order) return null;
-    const summary = summarizeOrderComponents(order, productMetadataById);
+    const order = missingComponentDialog.orderId
+      ? orders.find((candidate) => candidate.id === missingComponentDialog.orderId) ?? null
+      : null;
+    if (missingComponentDialog.orderId && !order) return null;
+    const scopedOrders = order ? [order] : unshippedOrders;
+    const summary = summarizeOrdersComponents(scopedOrders, productMetadataById);
     const products = summary.missing[missingComponentDialog.component];
     if (products.length === 0) return null;
 
     return {
       order,
+      orderCount: scopedOrders.length,
       component: missingComponentDialog.component,
       products,
     };
-  }, [missingComponentDialog, orders, productMetadataById]);
+  }, [missingComponentDialog, orders, productMetadataById, unshippedOrders]);
   const clearRequestedProduct = useCallback(() => setRequestedProductId(null), []);
 
   useEffect(() => {
@@ -328,17 +347,6 @@ export function OrdersDashboard({
     setActiveTab(nextTab);
     window.requestAnimationFrame(() => {
       document.getElementById(`workspace-tab-${nextTab}`)?.focus();
-    });
-  }
-
-  function openConfigTab() {
-    setActiveTab("config");
-    window.requestAnimationFrame(() => {
-      document.getElementById("workspace-tab-config")?.focus();
-      document.getElementById("config")?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
     });
   }
 
@@ -544,6 +552,64 @@ export function OrdersDashboard({
             )}
           </div>
 
+          {orders.length > 0 && unshippedComponentGroups.length > 0 && (
+            <section
+              className="production-summary-section"
+              aria-label="Summary for orders not yet shipped"
+            >
+              <div className="production-summary-heading">
+                <div>
+                  <span>Summary</span>
+                  <strong>Unshipped order totals</strong>
+                </div>
+                <p>
+                  {unshippedOrders.length} active {unshippedOrders.length === 1 ? "order" : "orders"}
+                  <span aria-hidden="true"> · </span>
+                  <span>Shipped, delivered, and canceled excluded</span>
+                </p>
+              </div>
+              <div
+                className="order-component-summary production-component-summary"
+                aria-label="Component totals across unshipped orders by color"
+              >
+                {unshippedComponentGroups.map((group) => (
+                  <div className="order-component-group" key={group.key}>
+                    <strong>{group.label}</strong>
+                    <div className="order-component-pills">
+                      {group.totals.map((total) => (
+                        <span className="order-component-pill" key={total.color}>
+                          <span>{total.color}</span>
+                          <b>{total.quantity}</b>
+                        </span>
+                      ))}
+                      {group.missingProducts.length > 0 && (
+                        <button
+                          className="order-component-unknown"
+                          type="button"
+                          aria-haspopup="dialog"
+                          onClick={() =>
+                            setMissingComponentDialog({
+                              orderId: null,
+                              component: group.key,
+                            })
+                          }
+                        >
+                          <span>Unknown</span>
+                          <b>
+                            {group.missingProducts.reduce(
+                              (total, product) => total + product.quantity,
+                              0,
+                            )}
+                          </b>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <div className="orders-content">
           {orders.length === 0 ? (
           <div className="empty-state">
@@ -607,44 +673,7 @@ export function OrdersDashboard({
                 order,
                 productMetadataById,
               );
-              const sheetRequirements = summarizeOrderSheetRequirements(
-                order,
-                productMetadataById,
-              );
-              const componentGroups = [
-                {
-                  key: "stand" as const,
-                  label: componentLabels.stand,
-                  totals: componentSummary.stand,
-                  missingProducts: componentSummary.missing.stand,
-                },
-                {
-                  key: "backing" as const,
-                  label: componentLabels.backing,
-                  totals: componentSummary.backing,
-                  missingProducts: componentSummary.missing.backing,
-                },
-                {
-                  key: "words" as const,
-                  label: componentLabels.words,
-                  totals: componentSummary.words,
-                  missingProducts: componentSummary.missing.words,
-                },
-              ].filter(
-                (group) => group.totals.length > 0 || group.missingProducts.length > 0,
-              );
-              const requirementGroups = (
-                Object.entries(componentLabels) as Array<
-                  [OrderComponent, string]
-                >
-              )
-                .map(([key, label]) => ({
-                  key,
-                  label,
-                  colors: sheetRequirements[key],
-                }))
-                .filter((group) => group.colors.length > 0);
-
+              const componentGroups = componentSummaryGroups(componentSummary);
               return (
               <article className="order-card" key={order.id}>
                 <div className="order-card-header">
@@ -708,89 +737,6 @@ export function OrdersDashboard({
                       </div>
                     ))}
                   </div>
-                )}
-
-                {requirementGroups.length > 0 && (
-                  <section
-                    className="order-requirements"
-                    aria-label="Printing sheet requirements"
-                  >
-                    <div className="order-requirements-heading">
-                      <div>
-                        <span>Requirements</span>
-                        <strong>Printing sheets needed</strong>
-                      </div>
-                      <p>Calculated separately for each color and product configuration.</p>
-                    </div>
-                    <div className="order-requirements-grid">
-                      {requirementGroups.map((group) => (
-                        <div className="order-requirement-group" key={group.key}>
-                          <h4>{group.label}</h4>
-                          <div className="order-requirement-colors">
-                            {group.colors.map((color) => (
-                              <div
-                                className="order-requirement-color"
-                                key={color.color.toLocaleLowerCase("en-US")}
-                              >
-                                <div className="order-requirement-color-heading">
-                                  <strong>{color.color}</strong>
-                                  <span>{color.quantity} required</span>
-                                </div>
-                                <div className="order-requirement-configurations">
-                                  {color.configurations.map((requirement) => (
-                                    <div
-                                      className="order-requirement-row"
-                                      key={[
-                                        requirement.productType,
-                                        requirement.subtype,
-                                        requirement.material,
-                                        requirement.maximumPerSheet,
-                                      ].join("|")}
-                                    >
-                                      <span className="order-requirement-config-name">
-                                        {requirementConfigurationLabel(requirement)}
-                                      </span>
-                                      <span>{requirement.quantity} required</span>
-                                      {requirement.maximumPerSheet === null ? (
-                                        <button
-                                          className="missing-maximum-button"
-                                          type="button"
-                                          onClick={openConfigTab}
-                                        >
-                                          Maximum missing →
-                                        </button>
-                                      ) : (
-                                        <>
-                                          <span>
-                                            Max {requirement.maximumPerSheet}/sheet
-                                          </span>
-                                          <strong>
-                                            {requirement.sheets} {requirement.sheets === 1 ? "sheet" : "sheets"}
-                                          </strong>
-                                        </>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                                <div
-                                  className={`order-requirement-total ${color.sheets === null ? "pending" : ""}`}
-                                >
-                                  <span>{color.color} total</span>
-                                  {color.sheets === null ? (
-                                    <strong>Pending maximum</strong>
-                                  ) : (
-                                    <strong>
-                                      {color.sheets} {color.sheets === 1 ? "sheet" : "sheets"}
-                                    </strong>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
                 )}
 
                 <details className="order-details">
@@ -982,7 +928,9 @@ export function OrdersDashboard({
                   {componentLabels[missingComponentDialogData.component]} need a color
                 </h2>
                 <p>
-                  Order {missingComponentDialogData.order.displayId || missingComponentDialogData.order.id}
+                  {missingComponentDialogData.order
+                    ? `Order ${missingComponentDialogData.order.displayId || missingComponentDialogData.order.id}`
+                    : `Across ${missingComponentDialogData.orderCount} unshipped ${missingComponentDialogData.orderCount === 1 ? "order" : "orders"}`}
                 </p>
               </div>
               <button
