@@ -14,6 +14,7 @@ import {
   SEEDED_PRODUCT_COLORS,
   SEEDED_PRODUCT_PROPERTY_CONFIGS,
 } from "./config";
+import { mergeFaireProductsWithLocalMetadata } from "./merge";
 import type {
   ProductColorOption,
   ProductMetadata,
@@ -501,6 +502,10 @@ export async function importProductPropertyConfigs(
 export async function syncFaireProductSources(
   products: FaireProductSource[],
 ): Promise<ProductMetadata[]> {
+  if (products.length === 0) {
+    return [];
+  }
+
   await ensureProductMetadataStore();
   const database = getDb();
   const syncedAt = new Date().toISOString();
@@ -537,5 +542,10 @@ export async function syncFaireProductSources(
       });
   }
 
-  return listProductMetadata();
+  const storedProducts = await listProductMetadata();
+  return mergeFaireProductsWithLocalMetadata(
+    products,
+    storedProducts,
+    syncedAt,
+  );
 }

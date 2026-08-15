@@ -1,8 +1,7 @@
 import {
-  FaireImportError,
-  fetchFaireProducts,
-} from "@/lib/faire/client";
-import { readFaireAccessTokenFromCookieHeader } from "@/lib/faire/oauth";
+  faireCatalogErrorResponse,
+  loadCurrentFaireProductCatalog,
+} from "@/lib/product-meta/catalog";
 import {
   isAllowedMutationOrigin,
   PRODUCT_META_NO_STORE_HEADERS,
@@ -21,16 +20,13 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    const oauthAccessToken = await readFaireAccessTokenFromCookieHeader(
-      request.headers.get("Cookie"),
-    );
-    const feed = await fetchFaireProducts(oauthAccessToken);
-    const { syncFaireProductSources } = await import("@/lib/product-meta/store");
-    const products = await syncFaireProductSources(feed.products);
+    const { colors, feed, products } =
+      await loadCurrentFaireProductCatalog(request);
 
     return Response.json(
       {
         products,
+        colors,
         synced: feed.products.length,
         pageCount: feed.pageCount,
         syncedAt: feed.loadedAt,
@@ -38,15 +34,8 @@ export async function POST(request: Request): Promise<Response> {
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {
-    if (error instanceof FaireImportError) {
-      return Response.json(
-        { error: error.message, code: error.code },
-        {
-          status: error.status,
-          headers: PRODUCT_META_NO_STORE_HEADERS,
-        },
-      );
-    }
+    const faireErrorResponse = faireCatalogErrorResponse(error);
+    if (faireErrorResponse) return faireErrorResponse;
 
     return productMetadataErrorResponse(error);
   }

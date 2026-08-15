@@ -1,4 +1,8 @@
 import {
+  faireCatalogErrorResponse,
+  loadCurrentFaireProductCatalog,
+} from "@/lib/product-meta/catalog";
+import {
   isAllowedMutationOrigin,
   MAX_IMPORT_BODY_BYTES,
   PRODUCT_META_NO_STORE_HEADERS,
@@ -25,25 +29,35 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const body = await readJsonRequest(request, MAX_IMPORT_BODY_BYTES);
     const payload = parseProductMetadataExport(body);
+    const catalog = await loadCurrentFaireProductCatalog(request);
+    const currentProductIds = new Set(
+      catalog.feed.products.map((product) => product.productId),
+    );
+    const products = payload.products.filter((product) =>
+      currentProductIds.has(product.productId),
+    );
     const {
       importProductColors,
       importProductMetadata,
       importProductPropertyConfigs,
     } = await import("@/lib/product-meta/store");
     await importProductColors(payload.colors);
-    const total = await importProductMetadata(payload.products);
+    await importProductMetadata(products);
     await importProductPropertyConfigs(payload.configs);
 
     return Response.json(
       {
-        imported: payload.products.length,
+        imported: products.length,
+        ignored: payload.products.length - products.length,
         configsImported: payload.configs.length,
         colorsImported: payload.colors.length,
-        total,
+        total: catalog.products.length,
       },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {
+    const faireErrorResponse = faireCatalogErrorResponse(error);
+    if (faireErrorResponse) return faireErrorResponse;
     if (error instanceof ProductMetadataValidationError) {
       return productMetadataErrorResponse(
         new ProductMetadataHttpError(error.code, error.message, 400),

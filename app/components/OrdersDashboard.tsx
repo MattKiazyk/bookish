@@ -13,7 +13,10 @@ import type {
   ImportedOrder,
   ImportOrdersResponse,
 } from "@/lib/faire/types";
-import { ProductMetadataManager } from "@/app/components/ProductMetadataManager";
+import {
+  ProductMetadataManager,
+  type ProductMetadataLoadState,
+} from "@/app/components/ProductMetadataManager";
 import { PropertyConfigManager } from "@/app/components/PropertyConfigManager";
 import type { ProductMetadata } from "@/lib/product-meta/types";
 import {
@@ -26,6 +29,7 @@ import {
 
 type OrderFilter = "ALL" | "NEW" | "OPEN" | "SHIPPED";
 type WorkspaceTab = "orders" | "products" | "config";
+const EMPTY_PRODUCT_METADATA: ProductMetadata[] = [];
 
 interface OrdersDashboardProps {
   applicationConfigured: boolean;
@@ -176,9 +180,10 @@ export function OrdersDashboard({
 }: OrdersDashboardProps) {
   const [orders, setOrders] = useState<ImportedOrder[]>([]);
   const [productMetadata, setProductMetadata] = useState<ProductMetadata[]>([]);
-  const [productMetadataLoadState, setProductMetadataLoadState] = useState<
-    "loading" | "ready" | "error"
-  >("loading");
+  const [productMetadataLoadState, setProductMetadataLoadState] =
+    useState<ProductMetadataLoadState>(
+      connectionConfigured ? "loading" : "idle",
+    );
   const [productMetadataRefreshVersion, setProductMetadataRefreshVersion] =
     useState(0);
   const [requestedProductId, setRequestedProductId] = useState<string | null>(null);
@@ -195,6 +200,9 @@ export function OrdersDashboard({
     importedAt: string;
     pageCount: number;
   } | null>(null);
+  const visibleProductMetadata = connectionConfigured
+    ? productMetadata
+    : EMPTY_PRODUCT_METADATA;
 
   const totalProductLines = useMemo(
     () => orders.reduce((total, order) => total + order.itemCount, 0),
@@ -213,8 +221,11 @@ export function OrdersDashboard({
     );
   }, [filter, orders, search]);
   const productMetadataById = useMemo(
-    () => new Map(productMetadata.map((product) => [product.productId, product])),
-    [productMetadata],
+    () =>
+      new Map(
+        visibleProductMetadata.map((product) => [product.productId, product]),
+      ),
+    [visibleProductMetadata],
   );
   const unshippedOrders = useMemo(
     () => orders.filter(orderIsPendingShipment),
@@ -392,8 +403,8 @@ export function OrdersDashboard({
               onKeyDown={(event) => handleTabKeyDown(event, tab.value)}
             >
               {tab.label}
-              {tab.value === "products" && productMetadata.length > 0 && (
-                <span className="tab-count">{productMetadata.length}</span>
+              {tab.value === "products" && visibleProductMetadata.length > 0 && (
+                <span className="tab-count">{visibleProductMetadata.length}</span>
               )}
             </button>
           ))}
@@ -804,10 +815,10 @@ export function OrdersDashboard({
                               {metadata ? (
                                 <div
                                   className="order-product-meta"
-                                  aria-label="BookishBirdCo product data"
+                                  aria-label="BookishBirdCo custom production metadata"
                                 >
                                   <span className="order-product-meta-label">
-                                    BookishBirdCo data
+                                    Custom production metadata
                                   </span>
                                   {metadata.productType && <span>{metadata.productType}</span>}
                                   {metadata.subtype && (
@@ -833,15 +844,19 @@ export function OrdersDashboard({
                                 </div>
                               ) : productMetadataLoadState === "loading" ? (
                                 <p className="order-product-meta-missing">
-                                  Loading saved product data…
+                                  Loading products from Faire…
                                 </p>
                               ) : productMetadataLoadState === "error" ? (
                                 <p className="order-product-meta-missing">
-                                  Saved product data is currently unavailable.
+                                  Faire products are currently unavailable.
+                                </p>
+                              ) : productMetadataLoadState === "idle" ? (
+                                <p className="order-product-meta-missing">
+                                  Connect Faire to load product metadata.
                                 </p>
                               ) : (
                                 <p className="order-product-meta-missing">
-                                  No saved product data for this Faire product ID.
+                                  No custom metadata for this Faire product ID.
                                 </p>
                               )}
                               {item.customizations.length > 0 && (
@@ -878,8 +893,8 @@ export function OrdersDashboard({
           hidden={activeTab !== "products"}
         >
           <ProductMetadataManager
-            products={productMetadata}
-            active={activeTab === "products"}
+            products={visibleProductMetadata}
+            applicationConfigured={applicationConfigured}
             faireConnected={connectionConfigured}
             refreshVersion={productMetadataRefreshVersion}
             requestedProductId={requestedProductId}

@@ -70,6 +70,7 @@ export interface ProductMetadataPatchResponse {
 
 export interface ProductMetadataImportResponse {
   imported: number;
+  ignored: number;
   configsImported: number;
   colorsImported: number;
   total: number;

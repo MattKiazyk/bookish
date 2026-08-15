@@ -1,25 +1,24 @@
+import {
+  faireCatalogErrorResponse,
+  loadCurrentFaireProductCatalog,
+} from "@/lib/product-meta/catalog";
 import { PRODUCT_META_NO_STORE_HEADERS } from "@/lib/product-meta/http";
 import type { ProductMetadataExport } from "@/lib/product-meta/types";
 
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
   try {
-    const {
-      listProductColors,
-      listProductMetadata,
-      listProductPropertyConfigs,
-    } = await import("@/lib/product-meta/store");
+    const catalog = await loadCurrentFaireProductCatalog(request);
+    const { listProductPropertyConfigs } = await import(
+      "@/lib/product-meta/store"
+    );
     const exportedAt = new Date().toISOString();
-    const [products, configs, colors] = await Promise.all([
-      listProductMetadata(),
-      listProductPropertyConfigs(),
-      listProductColors(),
-    ]);
+    const configs = await listProductPropertyConfigs();
     const payload: ProductMetadataExport = {
       schemaVersion: 3,
       exportedAt,
-      products,
+      products: catalog.products,
       configs,
-      colors,
+      colors: catalog.colors,
     };
     const date = exportedAt.slice(0, 10);
 
@@ -32,7 +31,9 @@ export async function GET(): Promise<Response> {
           `attachment; filename="bookishbirdco-product-metadata-${date}.json"`,
       },
     });
-  } catch {
+  } catch (error) {
+    const faireErrorResponse = faireCatalogErrorResponse(error);
+    if (faireErrorResponse) return faireErrorResponse;
     return Response.json(
       {
         error: "Product metadata could not be exported. Try again.",

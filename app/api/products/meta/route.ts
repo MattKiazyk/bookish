@@ -1,4 +1,9 @@
 import {
+  faireCatalogErrorResponse,
+  findFaireProductSource,
+  loadCurrentFaireProductCatalog,
+} from "@/lib/product-meta/catalog";
+import {
   isAllowedMutationOrigin,
   MAX_PATCH_BODY_BYTES,
   PRODUCT_META_NO_STORE_HEADERS,
@@ -11,20 +16,16 @@ import {
   ProductMetadataValidationError,
 } from "@/lib/product-meta/validation";
 
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
   try {
-    const { listProductColors, listProductMetadata } = await import(
-      "@/lib/product-meta/store"
-    );
-    const [products, colors] = await Promise.all([
-      listProductMetadata(),
-      listProductColors(),
-    ]);
+    const { products, colors } = await loadCurrentFaireProductCatalog(request);
     return Response.json(
       { products, colors },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {
+    const faireErrorResponse = faireCatalogErrorResponse(error);
+    if (faireErrorResponse) return faireErrorResponse;
     return productMetadataErrorResponse(error);
   }
 }
@@ -43,24 +44,39 @@ export async function PATCH(request: Request): Promise<Response> {
   try {
     const body = await readJsonRequest(request, MAX_PATCH_BODY_BYTES);
     const patch = parseProductMetadataPatch(body);
+    const catalog = await loadCurrentFaireProductCatalog(request, {
+      requiredProductId: patch.productId,
+    });
+    const faireProduct = findFaireProductSource(catalog, patch.productId);
     const { updateProductMetadata } = await import("@/lib/product-meta/store");
-    const product = await updateProductMetadata(patch);
+    const storedProduct = await updateProductMetadata(patch);
 
-    if (!product) {
+    if (!storedProduct || !faireProduct) {
       return Response.json(
         {
-          error: "That product is not in the metadata database.",
+          error: "That product is not in the current Faire catalog.",
           code: "PRODUCT_METADATA_NOT_FOUND",
         },
         { status: 404, headers: PRODUCT_META_NO_STORE_HEADERS },
       );
     }
 
+    const product = {
+      ...storedProduct,
+      productId: faireProduct.productId,
+      productName: faireProduct.productName,
+      productStatus: faireProduct.productStatus,
+      productType: faireProduct.productType,
+      productImageUrl: faireProduct.productImageUrl,
+    };
+
     return Response.json(
       { product },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {
+    const faireErrorResponse = faireCatalogErrorResponse(error);
+    if (faireErrorResponse) return faireErrorResponse;
     if (error instanceof ProductMetadataValidationError) {
       return productMetadataErrorResponse(
         new ProductMetadataHttpError(error.code, error.message, 400),

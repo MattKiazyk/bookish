@@ -19,14 +19,16 @@ import type {
 
 interface ProductMetadataManagerProps {
   products: ProductMetadata[];
-  active: boolean;
+  applicationConfigured: boolean;
   faireConnected: boolean;
   refreshVersion: number;
   requestedProductId?: string | null;
   onProductsChange: (products: ProductMetadata[]) => void;
-  onLoadStateChange?: (state: "loading" | "ready" | "error") => void;
+  onLoadStateChange?: (state: ProductMetadataLoadState) => void;
   onRequestedProductHandled?: () => void;
 }
+
+export type ProductMetadataLoadState = "idle" | "loading" | "ready" | "error";
 
 type Notice = { tone: "success" | "error"; message: string } | null;
 type PropertyChip = { key: string; label: string; disabled?: boolean };
@@ -286,7 +288,7 @@ function propertySummary(product: ProductMetadata): PropertyChip[] {
 
 export function ProductMetadataManager({
   products,
-  active,
+  applicationConfigured,
   faireConnected,
   refreshVersion,
   requestedProductId,
@@ -295,7 +297,7 @@ export function ProductMetadataManager({
   onRequestedProductHandled,
 }: ProductMetadataManagerProps) {
   const [search, setSearch] = useState("");
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(faireConnected);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -308,67 +310,44 @@ export function ProductMetadataManager({
   const [editing, setEditing] = useState<ProductMetadata | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
-  const hasAutoSyncedRef = useRef(false);
+  const activeLoadRef = useRef<AbortController | null>(null);
+  const loadRequestIdRef = useRef(0);
 
-  const loadProducts = useCallback(
-    async (showLoading = false) => {
-      if (showLoading) setIsLoading(true);
-      onLoadStateChange?.("loading");
+  const cancelProductLoad = useCallback(() => {
+    loadRequestIdRef.current += 1;
+    activeLoadRef.current?.abort();
+    activeLoadRef.current = null;
+  }, []);
 
-      try {
-        const response = await fetch("/api/products/meta", {
-          headers: { Accept: "application/json" },
-        });
-        const payload = (await response.json().catch(() => null)) as
-          | {
-              products?: ProductMetadata[];
-              colors?: ProductColorOption[];
-              error?: string;
-              message?: string;
-            }
-          | null;
-
-        if (!response.ok || !payload || !Array.isArray(payload.products)) {
-          throw new Error(
-            payload?.error || payload?.message || "Product data could not be loaded.",
-          );
-        }
-
-        onProductsChange(normalizeProducts(payload.products));
-        setColors(normalizeColors(payload.colors ?? []));
-        onLoadStateChange?.("ready");
-      } catch (caughtError) {
-        onLoadStateChange?.("error");
-        setNotice({
-          tone: "error",
-          message:
-            caughtError instanceof Error
-              ? caughtError.message
-              : "Product data could not be loaded.",
-        });
-      } finally {
-        setIsLoading(false);
+  const loadProductsFromFaire = useCallback(
+    async (showLoading: boolean, showNotice: boolean): Promise<boolean> => {
+      if (!faireConnected) {
+        onLoadStateChange?.("idle");
+        return false;
       }
-    },
-    [onLoadStateChange, onProductsChange],
-  );
 
-  const syncProductsFromFaire = useCallback(
-    async (showNotice: boolean) => {
-      if (!faireConnected) return;
+      const requestId = loadRequestIdRef.current + 1;
+      loadRequestIdRef.current = requestId;
+      activeLoadRef.current?.abort();
+      const controller = new AbortController();
+      activeLoadRef.current = controller;
 
+      if (showLoading) setIsLoading(true);
       setIsSyncing(true);
       setSyncError(null);
       if (showNotice) setNotice(null);
+      onLoadStateChange?.("loading");
 
       try {
         const response = await fetch("/api/products/meta/sync", {
           method: "POST",
           headers: { Accept: "application/json" },
+          signal: controller.signal,
         });
         const payload = (await response.json().catch(() => null)) as
           | {
               products?: ProductMetadata[];
+              colors?: ProductColorOption[];
               synced?: number;
               pageCount?: number;
               error?: string;
@@ -380,53 +359,99 @@ export function ProductMetadataManager({
           throw new Error(
             payload?.error ||
               payload?.message ||
-              "Faire products could not be refreshed.",
+              "Faire products could not be loaded.",
           );
         }
 
+        if (controller.signal.aborted || loadRequestIdRef.current !== requestId) {
+          return false;
+        }
+
         onProductsChange(normalizeProducts(payload.products));
+        if (Array.isArray(payload.colors)) {
+          setColors(normalizeColors(payload.colors));
+        }
         setSyncSummary({
           synced: payload.synced ?? payload.products.length,
           pageCount: payload.pageCount ?? 1,
         });
+        onLoadStateChange?.("ready");
         if (showNotice) {
           setNotice({
             tone: "success",
             message: `${payload.synced ?? payload.products.length} Faire products were refreshed. Your custom metadata was preserved.`,
           });
         }
+        return true;
       } catch (caughtError) {
+        if (controller.signal.aborted || loadRequestIdRef.current !== requestId) {
+          return false;
+        }
+
         const message =
           caughtError instanceof Error
             ? caughtError.message
-            : "Faire products could not be refreshed.";
+            : "Faire products could not be loaded.";
+        onProductsChange([]);
+        setColors([]);
+        setEditing(null);
+        setSyncSummary(null);
         setSyncError(message);
-        if (showNotice) {
-          setNotice({ tone: "error", message });
-        }
+        setNotice({ tone: "error", message });
+        onRequestedProductHandled?.();
+        onLoadStateChange?.("error");
+        return false;
       } finally {
-        setIsSyncing(false);
+        if (loadRequestIdRef.current === requestId) {
+          activeLoadRef.current = null;
+          setIsLoading(false);
+          setIsSyncing(false);
+        }
       }
     },
-    [faireConnected, onProductsChange],
+    [
+      faireConnected,
+      onLoadStateChange,
+      onProductsChange,
+      onRequestedProductHandled,
+    ],
   );
 
   useEffect(() => {
+    if (!faireConnected) {
+      cancelProductLoad();
+      const resetTimer = window.setTimeout(() => {
+        onProductsChange([]);
+        setSearch("");
+        setColors([]);
+        setEditing(null);
+        setNotice(null);
+        setIsLoading(false);
+        setIsSyncing(false);
+        setSyncSummary(null);
+        setSyncError(null);
+        onRequestedProductHandled?.();
+        onLoadStateChange?.("idle");
+      }, 0);
+      return () => window.clearTimeout(resetTimer);
+    }
+
     const loadTimer = window.setTimeout(() => {
-      void loadProducts();
+      void loadProductsFromFaire(true, false);
     }, 0);
-    return () => window.clearTimeout(loadTimer);
-  }, [loadProducts, refreshVersion]);
-
-  useEffect(() => {
-    if (!active || !faireConnected || hasAutoSyncedRef.current) return;
-
-    const syncTimer = window.setTimeout(() => {
-      hasAutoSyncedRef.current = true;
-      void syncProductsFromFaire(false);
-    }, 0);
-    return () => window.clearTimeout(syncTimer);
-  }, [active, faireConnected, syncProductsFromFaire]);
+    return () => {
+      window.clearTimeout(loadTimer);
+      cancelProductLoad();
+    };
+  }, [
+    cancelProductLoad,
+    faireConnected,
+    loadProductsFromFaire,
+    onLoadStateChange,
+    onProductsChange,
+    onRequestedProductHandled,
+    refreshVersion,
+  ]);
 
   const closeEditor = useCallback(() => {
     setEditing(null);
@@ -533,7 +558,7 @@ export function ProductMetadataManager({
       closeEditor();
       setNotice({
         tone: "success",
-        message: `${savedProduct.productName} was saved to the product database.`,
+        message: `Custom production metadata for ${savedProduct.productName} was saved.`,
       });
     } catch (caughtError) {
       setNotice({
@@ -550,7 +575,7 @@ export function ProductMetadataManager({
 
   async function importProducts(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file || isImporting) return;
+    if (!file || !faireConnected || isImporting || isSyncing) return;
 
     setIsImporting(true);
     setNotice(null);
@@ -578,11 +603,14 @@ export function ProductMetadataManager({
 
       if (!response.ok) {
         throw new Error(
-          payload?.error || payload?.message || "The product data could not be imported.",
+          payload?.error ||
+            payload?.message ||
+            "The custom product metadata could not be imported.",
         );
       }
 
-      await loadProducts();
+      const productsReloaded = await loadProductsFromFaire(false, false);
+      if (!productsReloaded) return;
       const affected =
         typeof payload?.count === "number"
           ? payload.count
@@ -590,18 +618,18 @@ export function ProductMetadataManager({
       setNotice({
         tone: "success",
         message: affected
-          ? `${affected} product ${affected === 1 ? "record" : "records"} imported.`
-          : "Product data imported successfully.",
+          ? `${affected} custom metadata ${affected === 1 ? "record" : "records"} imported.`
+          : "Custom product metadata imported successfully.",
       });
     } catch (caughtError) {
       setNotice({
         tone: "error",
         message:
           caughtError instanceof SyntaxError
-            ? "That file is not valid JSON. Export product data from BookishBirdCo and try again."
+            ? "That file is not valid JSON. Export custom metadata from BookishBirdCo and try again."
             : caughtError instanceof Error
               ? caughtError.message
-              : "The product data could not be imported.",
+              : "The custom product metadata could not be imported.",
       });
     } finally {
       setIsImporting(false);
@@ -609,46 +637,81 @@ export function ProductMetadataManager({
     }
   }
 
+  if (!faireConnected) {
+    return (
+      <section className="product-data-section" aria-labelledby="product-data-heading">
+        <div className="product-data-intro">
+          <div>
+            <span className="section-kicker">Faire authorization required</span>
+            <h2 id="product-data-heading">Faire products</h2>
+            <p>
+              The product catalog is loaded live from Faire only after authorization. The
+              database contributes only custom production metadata matched by product ID.
+            </p>
+          </div>
+        </div>
+
+        <div className="product-data-card">
+          <div className="product-data-empty">
+            <span aria-hidden="true">◇</span>
+            <h3>Connect Faire to load products.</h3>
+            <p>
+              Authorize read access to use your current Faire catalog and match custom
+              production metadata by product ID.
+            </p>
+            {applicationConfigured ? (
+              <a className="secondary-button" href="/api/faire/oauth/start">
+                Connect Faire
+              </a>
+            ) : (
+              <button className="secondary-button" type="button" disabled>
+                Add app credentials
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="product-data-section" aria-labelledby="product-data-heading">
       <div className="product-data-intro">
         <div>
           <span className="section-kicker">Your production details</span>
-          <h2 id="product-data-heading">Product data</h2>
+          <h2 id="product-data-heading">Faire products</h2>
           <p>
-            Faire supplies the read-only product catalog. Your extra production metadata
-            persists in the product database and matches live order lines by product ID.
+            Products are loaded live from Faire. The database contributes only your custom
+            production metadata and matches it to the Faire catalog by product ID.
           </p>
         </div>
         <div className="product-data-actions">
-          {faireConnected && (
-            <button
-              className={`outline-button ${isSyncing ? "busy" : ""}`}
-              type="button"
-              onClick={() => void syncProductsFromFaire(true)}
-              disabled={isSyncing}
-            >
-              {isSyncing ? "Refreshing…" : "Refresh Faire"}
-              <span aria-hidden="true">↻</span>
-            </button>
-          )}
+          <button
+            className={`outline-button ${isSyncing ? "busy" : ""}`}
+            type="button"
+            onClick={() => void loadProductsFromFaire(false, true)}
+            disabled={isSyncing}
+          >
+            {isSyncing ? "Refreshing…" : "Refresh Faire"}
+            <span aria-hidden="true">↻</span>
+          </button>
           <a
             className="outline-button"
             href="/api/products/meta/export"
             download
             aria-disabled={products.length === 0}
           >
-            Export JSON <span aria-hidden="true">↓</span>
+            Export metadata <span aria-hidden="true">↓</span>
           </a>
           <label className={`outline-button import-button ${isImporting ? "busy" : ""}`}>
-            {isImporting ? "Importing…" : "Import JSON"}
+            {isImporting ? "Importing…" : "Import metadata"}
             <span aria-hidden="true">↑</span>
             <input
               ref={importInputRef}
               type="file"
               accept="application/json,.json"
               onChange={importProducts}
-              disabled={isImporting}
+              disabled={isImporting || isSyncing}
             />
           </label>
         </div>
@@ -658,10 +721,10 @@ export function ProductMetadataManager({
         <div className="product-data-toolbar">
           <div className="product-count">
             <strong>{isLoading ? "—" : products.length}</strong>
-            <span>{products.length === 1 ? "product record" : "product records"}</span>
+            <span>{products.length === 1 ? "Faire product" : "Faire products"}</span>
           </div>
           <label className="search-field product-search">
-            <span className="sr-only">Search product data</span>
+            <span className="sr-only">Search Faire products and custom metadata</span>
             <span aria-hidden="true">⌕</span>
             <input
               type="search"
@@ -685,13 +748,13 @@ export function ProductMetadataManager({
         {isLoading ? (
           <div className="product-loading" aria-live="polite">
             <span className="button-spinner dark" aria-hidden="true" />
-            Loading product data…
+            Loading products from Faire…
           </div>
         ) : products.length === 0 ? (
           <div className="product-data-empty">
             <span aria-hidden="true">◇</span>
-            <h3>No product data yet.</h3>
-            <p>Import a BookishBirdCo JSON export to populate this deployment.</p>
+            <h3>No Faire products found.</h3>
+            <p>Faire did not return any products for this authorized account.</p>
           </div>
         ) : filteredProducts.length === 0 ? (
           <div className="product-data-empty compact">

@@ -7,6 +7,7 @@ import {
   SEEDED_PRODUCT_COLORS,
   SEEDED_PRODUCT_PROPERTY_CONFIGS,
 } from "../lib/product-meta/config.ts";
+import { mergeFaireProductsWithLocalMetadata } from "../lib/product-meta/merge.ts";
 import {
   parseProductMetadataExport,
   parseProductMetadataPatch,
@@ -138,6 +139,110 @@ test("only permits BookishBirdCo metadata fields in product edits", () => {
     () =>
       parseProductMetadataPatch({ productId: "p_test123", maxStand: 99 }),
     /unsupported field: maxStand/i,
+  );
+});
+
+test("uses the current Faire feed for product membership and source fields", () => {
+  const fallbackUpdatedAt = "2026-08-15T12:00:00.000Z";
+  const storedProducts = [
+    sampleProduct({
+      productId: "p_matching",
+      productName: "Stale database name",
+      productStatus: "STALE_STATUS",
+      productType: "Stale type",
+      productImageUrl: "https://cdn.faire.com/stale.jpeg",
+      material: "wood",
+      subtype: "street",
+      hasStand: true,
+      hasSticker: true,
+      hasBacking: true,
+      standColor: "White",
+      backingColor: "Red",
+      wordsColor: "White",
+      maxStand: 30,
+      maxBacking: 18,
+      maxWords: 20,
+    }),
+    sampleProduct({
+      productId: "p_database_only",
+      productName: "Database-only product",
+    }),
+  ];
+  const faireProducts = [
+    {
+      productId: "p_matching",
+      productName: "Current Faire name",
+      productStatus: null,
+      productType: null,
+      productImageUrl: null,
+    },
+    {
+      productId: "p_faire_only",
+      productName: "New Faire product",
+      productStatus: "PUBLISHED",
+      productType: "Bookmark",
+      productImageUrl: "https://cdn.faire.com/new.jpeg",
+    },
+  ];
+
+  const merged = mergeFaireProductsWithLocalMetadata(
+    faireProducts,
+    storedProducts,
+    fallbackUpdatedAt,
+  );
+
+  assert.deepEqual(
+    merged.map((product) => product.productId),
+    ["p_matching", "p_faire_only"],
+  );
+  assert.deepEqual(merged[0], {
+    productId: "p_matching",
+    productName: "Current Faire name",
+    productStatus: null,
+    productType: null,
+    productImageUrl: null,
+    material: "wood",
+    subtype: "street",
+    hasStand: true,
+    hasSticker: true,
+    hasBacking: true,
+    standColor: "White",
+    backingColor: "Red",
+    wordsColor: "White",
+    maxStand: 30,
+    maxBacking: 18,
+    maxWords: 20,
+    updatedAt: "2026-08-15T03:20:24.431Z",
+  });
+  assert.deepEqual(merged[1], {
+    productId: "p_faire_only",
+    productName: "New Faire product",
+    productStatus: "PUBLISHED",
+    productType: "Bookmark",
+    productImageUrl: "https://cdn.faire.com/new.jpeg",
+    material: null,
+    subtype: null,
+    hasStand: false,
+    hasSticker: false,
+    hasBacking: false,
+    standColor: null,
+    backingColor: null,
+    wordsColor: null,
+    maxStand: null,
+    maxBacking: null,
+    maxWords: null,
+    updatedAt: fallbackUpdatedAt,
+  });
+});
+
+test("returns no products when the current Faire feed is empty", () => {
+  assert.deepEqual(
+    mergeFaireProductsWithLocalMetadata(
+      [],
+      [sampleProduct({ productId: "p_stale" })],
+      "2026-08-15T12:00:00.000Z",
+    ),
+    [],
   );
 });
 
