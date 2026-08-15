@@ -11,7 +11,12 @@
     "start": "next start",
     "test": "npm run build && node --import tsx --test tests/*.test.mjs",
     "lint": "eslint . --ignore-pattern .next",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "vercel:login": "CI=1 npx --yes vercel@59.1.3 --global-config .vercel/mattkiazyk-3452 login",
+    "vercel:whoami": "npx --yes vercel@59.1.3 --global-config .vercel/mattkiazyk-3452 whoami",
+    "vercel:link": "npx --yes vercel@59.1.3 --global-config .vercel/mattkiazyk-3452 link --yes --project bookishbirdco --scope mattkiazyk-3452s-projects",
+    "deploy:preview": "npx --yes vercel@59.1.3 --global-config .vercel/mattkiazyk-3452 deploy --yes --scope mattkiazyk-3452s-projects",
+    "deploy:production": "npx --yes vercel@59.1.3 --global-config .vercel/mattkiazyk-3452 deploy --prod --yes --scope mattkiazyk-3452s-projects"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

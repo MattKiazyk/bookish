@@ -46,10 +46,19 @@ This mode uses `X-FAIRE-ACCESS-TOKEN`, needs no callback, and takes precedence w
 
 ## Deploy to Vercel
 
-1. Import this repository into Vercel as a Next.js project.
-2. Add a Postgres integration such as [Neon from the Vercel Marketplace](https://vercel.com/marketplace/neon). Attach it to the project so Vercel injects `DATABASE_URL`.
-3. Add the Faire variables from `.env.example` to the Vercel project. For OAuth, set `FAIRE_OAUTH_REDIRECT_URL` to `https://your-domain.example/api/faire/oauth/callback`.
-4. Deploy. The first visit to Products or Config creates and seeds the clean database automatically.
+This repository deploys to the `bookishbirdco` project in the `mattkiazyk-3452s-projects` Vercel team. Its CLI login is kept in a repo-local, gitignored profile so it does not replace another Vercel account configured on the same machine.
+
+```bash
+npm run vercel:login
+npm run vercel:whoami
+npm run vercel:link
+npm run deploy:preview
+npm run deploy:production
+```
+
+The login command prints a Vercel device URL instead of opening the default browser automatically. Open that URL in a clean browser session, sign in specifically as `mattkiazyk-3452`, confirm the account before approving, and then run `npm run vercel:whoami`. The login and link steps are needed once per checkout. Preview and production commands are pinned to Vercel CLI 59.1.3 and explicitly scoped to the BookishBirdCo team and project.
+
+Add a Postgres integration such as [Neon from the Vercel Marketplace](https://vercel.com/marketplace/neon), then add the Faire variables from `.env.example` to the Vercel project. For OAuth, production must use `FAIRE_OAUTH_REDIRECT_URL=https://tracking.bookishbirdco.com/api/faire/oauth/callback`. The first visit to Products or Config creates and seeds the clean database automatically.
 
 Vercel no longer offers a separate first-party Vercel Postgres product; new Postgres databases are connected through Marketplace providers. A pooled Neon `DATABASE_URL` works with the same driver used for local development.
 
@@ -90,3 +99,8 @@ Official references:
 - `npm run start` — run the production build locally
 - `npm test` — build and run the verification suite
 - `npm run db:generate` — generate an optional Postgres migration from the Drizzle schema
+- `npm run vercel:login` — authenticate the repo-local `mattkiazyk-3452` Vercel profile
+- `npm run vercel:whoami` — verify the repo-local Vercel account
+- `npm run vercel:link` — link this checkout to the `bookishbirdco` project
+- `npm run deploy:preview` — create a preview deployment
+- `npm run deploy:production` — deploy to `tracking.bookishbirdco.com`

@@ -240,7 +240,9 @@ export function buildFaireAuthorizationUrl(
   url.searchParams.set("applicationId", configuration.applicationId);
   url.searchParams.set("redirectUrl", configuration.redirectUrl);
   url.searchParams.set("state", state);
-  url.searchParams.set("scope", FAIRE_OAUTH_SCOPES.join(","));
+  for (const scope of FAIRE_OAUTH_SCOPES) {
+    url.searchParams.append("scope", scope);
+  }
   return url.toString();
 }
 

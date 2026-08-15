@@ -100,7 +100,10 @@ test("starts Faire OAuth with a protected state and both read scopes", async () 
     const location = new URL(response.headers.get("location"));
     assert.equal(location.origin, "https://faire.com");
     assert.equal(location.searchParams.get("applicationId"), "app_test_123");
-    assert.equal(location.searchParams.get("scope"), "READ_ORDERS,READ_PRODUCTS");
+    assert.deepEqual(location.searchParams.getAll("scope"), [
+      "READ_ORDERS",
+      "READ_PRODUCTS",
+    ]);
     assert.match(location.searchParams.get("state") ?? "", /^[A-Za-z0-9_-]{43}$/);
     assert.doesNotMatch(location.toString(), /secret_test_456/);
     assert.match(response.headers.get("set-cookie") ?? "", /HttpOnly/);
