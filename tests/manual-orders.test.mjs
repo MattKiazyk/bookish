@@ -19,10 +19,10 @@ import {
   verifyFaireOAuthRequestAuthorization,
 } from "../lib/product-meta/catalog.ts";
 import {
-  assertPublishedManualOrderProducts,
+  assertAvailableManualOrderVariants,
   isValidManualOrderDate,
   ManualOrderValidationError,
-  newManualOrderProductIds,
+  newManualOrderVariantSelections,
   parseManualOrderInput,
 } from "../lib/manual-orders/validation.ts";
 
@@ -63,7 +63,7 @@ const validBody = JSON.stringify({
   orderDate: "2026-08-15",
   poNumber: "PO-42",
   status: "PROCESSING",
-  items: [{ productId: "p_one", quantity: 2 }],
+  items: [{ productId: "p_one", variantId: "v_blue", quantity: 2 }],
 });
 
 test("validates and normalizes the complete manual-order input", () => {
@@ -74,8 +74,12 @@ test("validates and normalizes the complete manual-order input", () => {
       poNumber: "   ",
       status: "DRAFT",
       items: [
-        { productId: " p_one ", quantity: Number.MAX_SAFE_INTEGER },
-        { productId: "p_one", quantity: 1 },
+        {
+          productId: " p_one ",
+          variantId: " v_blue ",
+          quantity: Number.MAX_SAFE_INTEGER,
+        },
+        { productId: "p_one", variantId: "v_red", quantity: 1 },
       ],
     }),
     {
@@ -84,8 +88,12 @@ test("validates and normalizes the complete manual-order input", () => {
       poNumber: null,
       status: "DRAFT",
       items: [
-        { productId: "p_one", quantity: Number.MAX_SAFE_INTEGER },
-        { productId: "p_one", quantity: 1 },
+        {
+          productId: "p_one",
+          variantId: "v_blue",
+          quantity: Number.MAX_SAFE_INTEGER,
+        },
+        { productId: "p_one", variantId: "v_red", quantity: 1 },
       ],
     },
   );
@@ -139,36 +147,44 @@ test("requires customer, a real YYYY-MM-DD date, and positive whole quantities",
       customerName: "Book Nook",
       orderDate: "2026-08-15",
       status: "PROCESSING",
-      items: [{ productId: "p_one", quantity: 1.5 }],
+      items: [{ productId: "p_one", variantId: "v_one", quantity: 1.5 }],
     },
     {
       customerName: "Book Nook",
       orderDate: "2026-08-15",
       status: "PROCESSING",
-      items: [{ productId: "p_one", quantity: 0 }],
+      items: [{ productId: "p_one", variantId: "v_one", quantity: 0 }],
+    },
+    {
+      customerName: "Book Nook",
+      orderDate: "2026-08-15",
+      status: "PROCESSING",
+      items: [{ productId: "p_one", quantity: 1 }],
     },
   ]) {
     assert.throws(() => parseManualOrderInput(body), ManualOrderValidationError);
   }
 });
 
-test("permits duplicate lines while identifying only newly selected product IDs", () => {
+test("permits duplicate lines while identifying only newly selected variants", () => {
   assert.deepEqual(
-    newManualOrderProductIds(
-      [{ productId: "p_existing" }],
+    newManualOrderVariantSelections(
+      [{ productId: "p_existing", variantId: "v_existing" }],
       [
-        { productId: "p_existing" },
-        { productId: "p_existing" },
-        { productId: "p_new" },
-        { productId: "p_new" },
-        { productId: "p_other" },
+        { productId: "p_existing", variantId: "v_existing" },
+        { productId: "p_existing", variantId: "v_new" },
+        { productId: "p_existing", variantId: "v_new" },
+        { productId: "p_other", variantId: "v_other" },
       ],
     ),
-    ["p_new", "p_other"],
+    [
+      { productId: "p_existing", variantId: "v_new" },
+      { productId: "p_other", variantId: "v_other" },
+    ],
   );
 });
 
-test("accepts only current Published Faire products for newly selected lines", () => {
+test("accepts only current variants on Published Faire products for new lines", () => {
   const products = [
     {
       productId: "p_published",
@@ -176,6 +192,14 @@ test("accepts only current Published Faire products for newly selected lines", (
       productStatus: "PUBLISHED",
       productType: null,
       productImageUrl: null,
+      variants: [
+        {
+          variantId: "v_published",
+          variantName: "Blue",
+          position: 0,
+          isDefault: true,
+        },
+      ],
     },
     {
       productId: "p_draft",
@@ -183,20 +207,39 @@ test("accepts only current Published Faire products for newly selected lines", (
       productStatus: "DRAFT",
       productType: null,
       productImageUrl: null,
+      variants: [
+        {
+          variantId: "v_draft",
+          variantName: "Red",
+          position: 0,
+          isDefault: true,
+        },
+      ],
     },
   ];
 
   assert.doesNotThrow(() =>
-    assertPublishedManualOrderProducts(["p_published"], products),
+    assertAvailableManualOrderVariants(
+      [{ productId: "p_published", variantId: "v_published" }],
+      products,
+    ),
   );
   assert.throws(
-    () => assertPublishedManualOrderProducts(["p_draft"], products),
+    () =>
+      assertAvailableManualOrderVariants(
+        [{ productId: "p_draft", variantId: "v_draft" }],
+        products,
+      ),
     (error) =>
       error instanceof ManualOrderValidationError &&
-      error.code === "MANUAL_ORDER_PRODUCT_UNAVAILABLE",
+      error.code === "MANUAL_ORDER_VARIANT_UNAVAILABLE",
   );
   assert.throws(
-    () => assertPublishedManualOrderProducts(["p_missing"], products),
+    () =>
+      assertAvailableManualOrderVariants(
+        [{ productId: "p_published", variantId: "v_missing" }],
+        products,
+      ),
     ManualOrderValidationError,
   );
 });
@@ -586,7 +629,7 @@ test("mutations reject cross-origin requests before authorization or writes", as
   });
 });
 
-test("schema and runtime initialization preserve duplicate lines and cascade deletes", async () => {
+test("schema and runtime initialization preserve duplicate variant lines and migrate legacy rows", async () => {
   const [schema, store, migration] = await Promise.all([
     readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
     readFile(new URL("../lib/manual-orders/store.ts", import.meta.url), "utf8"),
@@ -601,6 +644,13 @@ test("schema and runtime initialization preserve duplicate lines and cascade del
   assert.match(sources, /ON DELETE CASCADE|onDelete: "cascade"/);
   assert.match(sources, /BIGINT|bigint\("quantity"/);
   assert.match(sources, /manual_order_item_quantity_positive/);
+  assert.match(sources, /variant_id/);
+  assert.match(sources, /manual_order_item_product_variant_fk/);
+  assert.match(store, /ADD COLUMN IF NOT EXISTS variant_id/);
+  assert.match(store, /BACKFILL_MANUAL_ORDER_ITEM_VARIANTS_SQL/);
+  assert.match(store, /WHERE NOT is_archived/);
+  assert.match(store, /pg_advisory_xact_lock/);
+  assert.doesNotMatch(store, /NOT is_archived OR/);
   assert.doesNotMatch(
     sources,
     /UNIQUE\s*\(\s*"?order_id"?\s*,\s*"?product_id"?/i,

@@ -15,6 +15,7 @@ import type {
   ProductColorOption,
   ProductMetadata,
   ProductMetadataPatch,
+  ProductVariantMetadata,
 } from "@/lib/product-meta/types";
 
 interface ProductMetadataManagerProps {
@@ -23,6 +24,7 @@ interface ProductMetadataManagerProps {
   faireConnected: boolean;
   refreshVersion: number;
   requestedProductId?: string | null;
+  requestedVariantId?: string | null;
   onProductsChange: (products: ProductMetadata[]) => void;
   onLoadStateChange?: (state: ProductMetadataLoadState) => void;
   onRequestedProductHandled?: () => void;
@@ -32,6 +34,7 @@ export type ProductMetadataLoadState = "idle" | "loading" | "ready" | "error";
 
 type Notice = { tone: "success" | "error"; message: string } | null;
 type PropertyChip = { key: string; label: string; disabled?: boolean };
+type EditingVariant = { productId: string; variantId: string };
 const ADD_COLOR_VALUE = "__add_new_color__";
 
 function normalizeProducts(products: ProductMetadata[]): ProductMetadata[] {
@@ -51,6 +54,7 @@ function normalizeColors(colors: ProductColorOption[]): ProductColorOption[] {
 
 interface QuickColorSelectProps {
   colors: ProductColorOption[];
+  controlId: string;
   label: string;
   name: "standColor" | "backingColor" | "wordsColor";
   value: string | null;
@@ -59,6 +63,7 @@ interface QuickColorSelectProps {
 
 function QuickColorSelect({
   colors,
+  controlId,
   label,
   name,
   value,
@@ -70,8 +75,8 @@ function QuickColorSelect({
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const selectId = `product-${name}-select`;
-  const inputId = `product-${name}-new`;
+  const selectId = `product-${controlId}-${name}-select`;
+  const inputId = `product-${controlId}-${name}-new`;
 
   useEffect(() => {
     if (isAdding) inputRef.current?.focus();
@@ -221,27 +226,60 @@ function QuickColorSelect({
   );
 }
 
-function productMatchesSearch(
-  product: ProductMetadata,
+function valuesMatchSearch(
+  values: Array<string | number | null | undefined | false>,
+  query: string,
+): boolean {
+  return values
+    .filter(Boolean)
+    .join(" ")
+    .toLocaleLowerCase("en-US")
+    .includes(query);
+}
+
+function productFieldsMatchSearch(product: ProductMetadata, query: string): boolean {
+  if (!query) return true;
+  return valuesMatchSearch(
+    [
+      product.productId,
+      product.productName,
+      product.productStatus,
+      product.productType,
+    ],
+    query,
+  );
+}
+
+function variantMatchesSearch(
+  variant: ProductVariantMetadata,
   query: string,
 ): boolean {
   if (!query) return true;
+  return valuesMatchSearch(
+    [
+      variant.variantId,
+      variant.variantName,
+      variant.isDefault ? "default" : null,
+      variant.isArchived ? "archived" : null,
+      variant.needsMetadata ? "needs metadata" : null,
+      variant.material,
+      variant.subtype,
+      variant.hasStand ? "stand" : null,
+      variant.hasSticker ? "sticker" : null,
+      variant.hasBacking ? "backing" : null,
+      variant.standColor,
+      variant.backingColor,
+      variant.wordsColor,
+    ],
+    query,
+  );
+}
 
-  return [
-    product.productId,
-    product.productName,
-    product.productStatus,
-    product.productType,
-    product.subtype,
-    product.material,
-    product.standColor,
-    product.backingColor,
-    product.wordsColor,
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(query);
+function productMatchesSearch(product: ProductMetadata, query: string): boolean {
+  return (
+    productFieldsMatchSearch(product, query) ||
+    product.variants.some((variant) => variantMatchesSearch(variant, query))
+  );
 }
 
 function optionalString(value: FormDataEntryValue | null): string | null {
@@ -259,29 +297,36 @@ function sourceValueLabel(value: string | null): string | null {
     .join(" ");
 }
 
-function propertySummary(product: ProductMetadata): PropertyChip[] {
+function variantDisplayName(variant: ProductVariantMetadata): string {
+  return variant.isDefault ? "Default" : variant.variantName;
+}
+
+function propertySummary(variant: ProductVariantMetadata): PropertyChip[] {
   const properties: PropertyChip[] = [];
-  if (product.subtype) {
-    properties.push({ key: "subtype", label: `Subtype · ${product.subtype}` });
+  if (variant.material) {
+    properties.push({ key: "material", label: `Material · ${variant.material}` });
   }
-  if (product.hasStand && !product.standColor) {
+  if (variant.subtype) {
+    properties.push({ key: "subtype", label: `Subtype · ${variant.subtype}` });
+  }
+  if (variant.hasStand && !variant.standColor) {
     properties.push({ key: "stand", label: "Stand" });
   }
-  if (product.hasSticker) properties.push({ key: "sticker", label: "Sticker" });
-  if (product.hasBacking && !product.backingColor) {
+  if (variant.hasSticker) properties.push({ key: "sticker", label: "Sticker" });
+  if (variant.hasBacking && !variant.backingColor) {
     properties.push({ key: "backing", label: "Backing" });
   }
-  if (product.standColor) {
-    properties.push({ key: "stand-color", label: `Stand · ${product.standColor}` });
+  if (variant.standColor) {
+    properties.push({ key: "stand-color", label: `Stand · ${variant.standColor}` });
   }
-  if (product.backingColor) {
+  if (variant.backingColor) {
     properties.push({
       key: "backing-color",
-      label: `Backing · ${product.backingColor}`,
+      label: `Backing · ${variant.backingColor}`,
     });
   }
-  if (product.wordsColor) {
-    properties.push({ key: "words-color", label: `Words · ${product.wordsColor}` });
+  if (variant.wordsColor) {
+    properties.push({ key: "words-color", label: `Words · ${variant.wordsColor}` });
   }
   return properties;
 }
@@ -292,6 +337,7 @@ export function ProductMetadataManager({
   faireConnected,
   refreshVersion,
   requestedProductId,
+  requestedVariantId,
   onProductsChange,
   onLoadStateChange,
   onRequestedProductHandled,
@@ -307,11 +353,15 @@ export function ProductMetadataManager({
   } | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [colors, setColors] = useState<ProductColorOption[]>([]);
-  const [editing, setEditing] = useState<ProductMetadata | null>(null);
+  const [expandedProductIds, setExpandedProductIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [editing, setEditing] = useState<EditingVariant | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const activeLoadRef = useRef<AbortController | null>(null);
   const loadRequestIdRef = useRef(0);
+  const productEditorRef = useRef<HTMLDivElement>(null);
 
   const cancelProductLoad = useCallback(() => {
     loadRequestIdRef.current += 1;
@@ -424,6 +474,7 @@ export function ProductMetadataManager({
         onProductsChange([]);
         setSearch("");
         setColors([]);
+        setExpandedProductIds(new Set());
         setEditing(null);
         setNotice(null);
         setIsLoading(false);
@@ -458,6 +509,15 @@ export function ProductMetadataManager({
     onRequestedProductHandled?.();
   }, [onRequestedProductHandled]);
 
+  const toggleProduct = useCallback((productId: string) => {
+    setExpandedProductIds((current) => {
+      const next = new Set(current);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  }, []);
+
   const handleColorAdded = useCallback((color: ProductColorOption) => {
     setColors((current) =>
       normalizeColors([
@@ -473,7 +533,42 @@ export function ProductMetadataManager({
   }, []);
 
   useEffect(() => {
-    if (!editing && !requestedProductId) return;
+    if (!requestedProductId) return;
+
+    const product = products.find((item) => item.productId === requestedProductId);
+    if (!product) return;
+
+    const variant = requestedVariantId
+      ? product.variants.find((item) => item.variantId === requestedVariantId)
+      : product.variants.find((item) => item.isDefault && !item.isArchived) ??
+        product.variants.find((item) => !item.isArchived) ??
+        product.variants[0];
+
+    const requestTimer = window.setTimeout(() => {
+      setExpandedProductIds((current) => {
+        if (current.has(product.productId)) return current;
+        const next = new Set(current);
+        next.add(product.productId);
+        return next;
+      });
+
+      if (variant) {
+        setEditing({ productId: product.productId, variantId: variant.variantId });
+      } else if (requestedVariantId) {
+        onRequestedProductHandled?.();
+      }
+    }, 0);
+
+    return () => window.clearTimeout(requestTimer);
+  }, [
+    onRequestedProductHandled,
+    products,
+    requestedProductId,
+    requestedVariantId,
+  ]);
+
+  useEffect(() => {
+    if (!editing) return;
 
     function handleEscape(event: KeyboardEvent) {
       if (event.key === "Escape") closeEditor();
@@ -481,26 +576,52 @@ export function ProductMetadataManager({
 
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [closeEditor, editing, requestedProductId]);
+  }, [closeEditor, editing]);
 
   const filteredProducts = useMemo(() => {
     const normalizedQuery = search.trim().toLowerCase();
     return products.filter((product) => productMatchesSearch(product, normalizedQuery));
   }, [products, search]);
-  const requestedProduct = requestedProductId
-    ? products.find((product) => product.productId === requestedProductId) ?? null
+  const normalizedSearch = search.trim().toLocaleLowerCase("en-US");
+  const totalVariantCount = useMemo(
+    () => products.reduce((total, product) => total + product.variants.length, 0),
+    [products],
+  );
+  const filteredVariantCount = useMemo(
+    () =>
+      filteredProducts.reduce((total, product) => {
+        if (!normalizedSearch || productFieldsMatchSearch(product, normalizedSearch)) {
+          return total + product.variants.length;
+        }
+        return (
+          total +
+          product.variants.filter((variant) =>
+            variantMatchesSearch(variant, normalizedSearch),
+          ).length
+        );
+      }, 0),
+    [filteredProducts, normalizedSearch],
+  );
+  const editingProduct = editing
+    ? products.find((product) => product.productId === editing.productId) ?? null
     : null;
-  const editingProduct = requestedProduct ?? (editing
-    ? products.find((product) => product.productId === editing.productId) ?? editing
-    : null);
+  const editingVariant = editingProduct && editing
+    ? editingProduct.variants.find((variant) => variant.variantId === editing.variantId) ??
+      null
+    : null;
 
-  async function saveProduct(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (!editingVariant) return;
+    window.requestAnimationFrame(() => productEditorRef.current?.focus());
+  }, [editingVariant]);
+
+  async function saveVariant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!editingProduct || isSaving) return;
+    if (!editingProduct || !editingVariant || isSaving) return;
 
     const form = new FormData(event.currentTarget);
-    const nextProduct: ProductMetadata = {
-      ...editingProduct,
+    const nextVariant: ProductVariantMetadata = {
+      ...editingVariant,
       material: optionalString(form.get("material")),
       subtype: optionalString(form.get("subtype")),
       hasStand: form.get("hasStand") === "on",
@@ -511,15 +632,16 @@ export function ProductMetadataManager({
       wordsColor: optionalString(form.get("wordsColor")),
     };
     const patch: ProductMetadataPatch = {
-      productId: nextProduct.productId,
-      material: nextProduct.material,
-      subtype: nextProduct.subtype,
-      hasStand: nextProduct.hasStand,
-      hasSticker: nextProduct.hasSticker,
-      hasBacking: nextProduct.hasBacking,
-      standColor: nextProduct.standColor,
-      backingColor: nextProduct.backingColor,
-      wordsColor: nextProduct.wordsColor,
+      productId: nextVariant.productId,
+      variantId: nextVariant.variantId,
+      material: nextVariant.material,
+      subtype: nextVariant.subtype,
+      hasStand: nextVariant.hasStand,
+      hasSticker: nextVariant.hasSticker,
+      hasBacking: nextVariant.hasBacking,
+      standColor: nextVariant.standColor,
+      backingColor: nextVariant.backingColor,
+      wordsColor: nextVariant.wordsColor,
     };
 
     setIsSaving(true);
@@ -535,30 +657,36 @@ export function ProductMetadataManager({
         body: JSON.stringify(patch),
       });
       const payload = (await response.json().catch(() => null)) as
-        | { product?: ProductMetadata; error?: string; message?: string }
+        | { variant?: ProductVariantMetadata; error?: string; message?: string }
         | null;
 
-      if (!response.ok) {
+      if (!response.ok || !payload?.variant) {
         throw new Error(
-          payload?.error || payload?.message || "This product could not be saved.",
+          payload?.error || payload?.message || "This variant could not be saved.",
         );
       }
 
-      const savedProduct = payload?.product ?? {
-        ...nextProduct,
-        updatedAt: new Date().toISOString(),
-      };
+      const savedVariant = payload.variant;
       onProductsChange(
         normalizeProducts(
           products.map((product) =>
-            product.productId === savedProduct.productId ? savedProduct : product,
+            product.productId === savedVariant.productId
+              ? {
+                  ...product,
+                  variants: product.variants.map((variant) =>
+                    variant.variantId === savedVariant.variantId
+                      ? savedVariant
+                      : variant,
+                  ),
+                }
+              : product,
           ),
         ),
       );
       closeEditor();
       setNotice({
         tone: "success",
-        message: `Custom production metadata for ${savedProduct.productName} was saved.`,
+        message: `Custom production metadata for ${editingProduct.productName} · ${variantDisplayName(savedVariant)} was saved.`,
       });
     } catch (caughtError) {
       setNotice({
@@ -566,7 +694,7 @@ export function ProductMetadataManager({
         message:
           caughtError instanceof Error
             ? caughtError.message
-            : "This product could not be saved.",
+            : "This variant could not be saved.",
       });
     } finally {
       setIsSaving(false);
@@ -681,8 +809,8 @@ export function ProductMetadataManager({
           <span className="section-kicker">Your production details</span>
           <h2 id="product-data-heading">Faire products</h2>
           <p>
-            Products are loaded live from Faire. The database contributes only your custom
-            production metadata and matches it to the Faire catalog by product ID.
+            Products and variants are loaded live from Faire. Expand a product to review
+            each variant and manage its production metadata separately.
           </p>
         </div>
         <div className="product-data-actions">
@@ -724,13 +852,15 @@ export function ProductMetadataManager({
             <span>{products.length === 1 ? "Faire product" : "Faire products"}</span>
           </div>
           <label className="search-field product-search">
-            <span className="sr-only">Search Faire products and custom metadata</span>
+            <span className="sr-only">
+              Search Faire products, variants, and custom metadata
+            </span>
             <span aria-hidden="true">⌕</span>
             <input
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Name, type, color, material or product ID"
+              placeholder="Product or variant name, metadata or ID"
             />
           </label>
         </div>
@@ -770,30 +900,44 @@ export function ProductMetadataManager({
                 <tr>
                   <th scope="col">Product</th>
                   <th scope="col">Type</th>
-                  <th scope="col">Material</th>
-                  <th scope="col">Properties</th>
+                  <th scope="col">Variants</th>
+                  <th scope="col">Metadata</th>
                 </tr>
               </thead>
-              <tbody>
-                {filteredProducts.map((product) => {
-                  const properties = propertySummary(product);
-                  const openEditor = () => {
-                    setNotice(null);
-                    setEditing(product);
-                  };
-                  return (
+              {filteredProducts.map((product) => {
+                const productMatches = productFieldsMatchSearch(
+                  product,
+                  normalizedSearch,
+                );
+                const matchingVariants = !normalizedSearch || productMatches
+                  ? product.variants
+                  : product.variants.filter((variant) =>
+                      variantMatchesSearch(variant, normalizedSearch),
+                    );
+                const isExpanded = expandedProductIds.has(product.productId);
+                const activeVariantCount = product.variants.filter(
+                  (variant) => !variant.isArchived,
+                ).length;
+                const archivedVariantCount =
+                  product.variants.length - activeVariantCount;
+                const needsMetadataCount = product.variants.filter(
+                  (variant) => !variant.isArchived && variant.needsMetadata,
+                ).length;
+                const variantsPanelId = `product-variants-${product.productId}`;
+
+                return (
+                  <tbody className="product-table-group" key={product.productId}>
                     <tr
-                      key={product.productId}
-                      className="product-table-row"
+                      className={`product-table-row ${isExpanded ? "expanded" : ""}`}
                     >
                       <td className="product-name-cell" data-label="Product">
                         <button
                           className="product-row-trigger"
                           type="button"
-                          onClick={openEditor}
-                          aria-haspopup="dialog"
-                          aria-controls="product-editor"
-                          aria-label={`Edit metadata for ${product.productName}`}
+                          onClick={() => toggleProduct(product.productId)}
+                          aria-controls={variantsPanelId}
+                          aria-expanded={isExpanded}
+                          aria-label={`${isExpanded ? "Collapse" : "Expand"} variants for ${product.productName}`}
                         />
                         <div className="product-name-main">
                           {product.productImageUrl ? (
@@ -815,43 +959,143 @@ export function ProductMetadataManager({
                             <code>{product.productId}</code>
                           </span>
                           <span className="product-row-arrow" aria-hidden="true">
-                            →
+                            ⌄
                           </span>
                         </div>
                       </td>
                       <td data-label="Type">
                         {product.productType || <span className="muted-value">—</span>}
                       </td>
-                      <td data-label="Material">
-                        {product.material || <span className="muted-value">—</span>}
+                      <td data-label="Variants">
+                        <span className="product-variant-count">
+                          <strong>{activeVariantCount}</strong> current
+                        </span>
+                        {archivedVariantCount > 0 && (
+                          <span className="product-archived-count">
+                            {archivedVariantCount} archived
+                          </span>
+                        )}
                       </td>
-                      <td className="product-properties-cell" data-label="Properties">
-                        <div className="property-chip-row">
-                          {properties.length ? (
-                            properties.map((property) => (
-                              <span
-                                className={property.disabled ? "disabled-chip" : undefined}
-                                key={property.key}
-                              >
-                                {property.label}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="quiet-chip">No special properties</span>
-                          )}
-                        </div>
+                      <td className="product-properties-cell" data-label="Metadata">
+                        {product.variants.length === 0 ? (
+                          <span className="product-metadata-status empty">No variants</span>
+                        ) : activeVariantCount === 0 ? (
+                          <span className="product-metadata-status empty">
+                            No current variants
+                          </span>
+                        ) : needsMetadataCount > 0 ? (
+                          <span className="product-metadata-status needed">
+                            {needsMetadataCount} need metadata
+                          </span>
+                        ) : (
+                          <span className="product-metadata-status complete">
+                            Current variants ready
+                          </span>
+                        )}
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
+
+                    {isExpanded && (
+                      <tr className="product-variants-row">
+                        <td colSpan={4}>
+                          <section
+                            className="product-variant-panel"
+                            id={variantsPanelId}
+                            aria-label={`Variants for ${product.productName}`}
+                          >
+                            <div className="product-variant-panel-heading">
+                              <div>
+                                <strong>Variants</strong>
+                                <span>
+                                  {matchingVariants.length === product.variants.length
+                                    ? `${product.variants.length} ${product.variants.length === 1 ? "variant" : "variants"}`
+                                    : `${matchingVariants.length} of ${product.variants.length} variants match`}
+                                </span>
+                              </div>
+                              <p>Select a variant to edit its production details.</p>
+                            </div>
+
+                            {matchingVariants.length > 0 ? (
+                              <ul className="product-variant-list">
+                                {matchingVariants.map((variant) => {
+                                  const properties = propertySummary(variant);
+                                  return (
+                                    <li
+                                      className={`product-variant-item ${variant.needsMetadata ? "needs-metadata" : ""} ${variant.isArchived ? "archived" : ""}`}
+                                      key={variant.variantId}
+                                    >
+                                      <div className="product-variant-identity">
+                                        <span className="product-variant-branch" aria-hidden="true">
+                                          ↳
+                                        </span>
+                                        <span>
+                                          <strong>{variantDisplayName(variant)}</strong>
+                                          <code>{variant.variantId}</code>
+                                        </span>
+                                      </div>
+
+                                      <div className="product-variant-metadata">
+                                        <div className="product-variant-badges">
+                                          {variant.isArchived && (
+                                            <span className="variant-badge archived">Archived</span>
+                                          )}
+                                          {variant.needsMetadata && (
+                                            <span className="variant-badge needed">
+                                              Needs metadata
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="property-chip-row">
+                                          {properties.length ? (
+                                            properties.map((property) => (
+                                              <span key={property.key}>{property.label}</span>
+                                            ))
+                                          ) : (
+                                            <span className="quiet-chip">No metadata yet</span>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <button
+                                        className="product-variant-edit"
+                                        type="button"
+                                        onClick={() => {
+                                          setNotice(null);
+                                          setEditing({
+                                            productId: product.productId,
+                                            variantId: variant.variantId,
+                                          });
+                                        }}
+                                        aria-haspopup="dialog"
+                                        aria-controls="product-editor"
+                                        aria-label={`Edit metadata for ${product.productName} · ${variantDisplayName(variant)}`}
+                                      >
+                                        Edit <span aria-hidden="true">→</span>
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            ) : (
+                              <p className="product-variant-empty">
+                                No variants match this search.
+                              </p>
+                            )}
+                          </section>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                );
+              })}
             </table>
           </div>
         )}
 
         {!isLoading && products.length > 0 && (
           <div className="product-table-footer" aria-live="polite">
-            Showing {filteredProducts.length} of {products.length} products
+            Showing {filteredProducts.length} of {products.length} products across{" "}
+            {filteredVariantCount} of {totalVariantCount} variants
             <span>
               {isSyncing
                 ? "Refreshing the Faire product catalog…"
@@ -867,21 +1111,23 @@ export function ProductMetadataManager({
         )}
       </div>
 
-      {editingProduct && createPortal(
+      {editingProduct && editingVariant && createPortal(
         <div className="product-editor-backdrop">
           <div
             id="product-editor"
             className="product-editor"
+            ref={productEditorRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="product-editor-heading"
+            tabIndex={-1}
           >
             <div className="product-editor-heading">
               <div>
-                <span className="section-kicker">BookishBirdCo production details</span>
-                <h2 id="product-editor-heading">Edit metadata</h2>
+                <span className="section-kicker">Variant production details</span>
+                <h2 id="product-editor-heading">Edit variant metadata</h2>
                 <p id="product-editor-description">
-                  Update the extra details used when this product appears in an order.
+                  Update the details used when this exact variant appears in an order.
                 </p>
               </div>
               <button
@@ -900,7 +1146,7 @@ export function ProductMetadataManager({
             >
               <div className="faire-product-summary-heading">
                 <h3 id="faire-product-summary-heading">From Faire</h3>
-                <span>Read only</span>
+                <span>{editingVariant.isArchived ? "Archived · read only" : "Read only"}</span>
               </div>
               <dl className="faire-product-title">
                 <div className="faire-summary-product">
@@ -942,19 +1188,31 @@ export function ProductMetadataManager({
                   <dt>Product ID</dt>
                   <dd><code>{editingProduct.productId}</code></dd>
                 </div>
+                <div>
+                  <dt>Variant</dt>
+                  <dd>{variantDisplayName(editingVariant)}</dd>
+                </div>
+                <div className="faire-summary-id">
+                  <dt>Variant ID</dt>
+                  <dd><code>{editingVariant.variantId}</code></dd>
+                </div>
                 </dl>
               </div>
             </div>
 
-            <form onSubmit={saveProduct} aria-describedby="product-editor-description">
+            <form
+              key={`${editingProduct.productId}:${editingVariant.variantId}`}
+              onSubmit={saveVariant}
+              aria-describedby="product-editor-description"
+            >
               <div className="product-form-grid">
                 <label>
                   <span>Material</span>
-                  <input name="material" defaultValue={editingProduct.material ?? ""} />
+                  <input name="material" defaultValue={editingVariant.material ?? ""} />
                 </label>
                 <label>
                   <span>Subtype</span>
-                  <input name="subtype" defaultValue={editingProduct.subtype ?? ""} />
+                  <input name="subtype" defaultValue={editingVariant.subtype ?? ""} />
                 </label>
               </div>
 
@@ -964,7 +1222,7 @@ export function ProductMetadataManager({
                   <input
                     name="hasStand"
                     type="checkbox"
-                    defaultChecked={editingProduct.hasStand}
+                    defaultChecked={editingVariant.hasStand}
                   />
                   <span>Stand</span>
                 </label>
@@ -972,7 +1230,7 @@ export function ProductMetadataManager({
                   <input
                     name="hasSticker"
                     type="checkbox"
-                    defaultChecked={editingProduct.hasSticker}
+                    defaultChecked={editingVariant.hasSticker}
                   />
                   <span>Sticker</span>
                 </label>
@@ -980,7 +1238,7 @@ export function ProductMetadataManager({
                   <input
                     name="hasBacking"
                     type="checkbox"
-                    defaultChecked={editingProduct.hasBacking}
+                    defaultChecked={editingVariant.hasBacking}
                   />
                   <span>Backing</span>
                 </label>
@@ -995,13 +1253,17 @@ export function ProductMetadataManager({
                 <div className="product-form-grid component-color-grid">
                   {(
                     [
-                      ["standColor", "Stand color", editingProduct.standColor],
-                      ["backingColor", "Backing color", editingProduct.backingColor],
-                      ["wordsColor", "Words color", editingProduct.wordsColor],
+                      ["standColor", "Stand color", editingVariant.standColor],
+                      ["backingColor", "Backing color", editingVariant.backingColor],
+                      ["wordsColor", "Words color", editingVariant.wordsColor],
                     ] as const
                   ).map(([name, label, value]) => (
                     <QuickColorSelect
                       colors={colors}
+                      controlId={`${editingProduct.productId}-${editingVariant.variantId}`.replace(
+                        /[^A-Za-z0-9_-]/g,
+                        "-",
+                      )}
                       key={name}
                       label={label}
                       name={name}
@@ -1025,10 +1287,10 @@ export function ProductMetadataManager({
                   <span>Max stand</span>
                   <input
                     type="number"
-                    value={editingProduct.maxStand ?? ""}
+                    value={editingVariant.maxStand ?? ""}
                     placeholder="Disabled"
-                    readOnly={editingProduct.maxStand !== null}
-                    disabled={editingProduct.maxStand === null}
+                    readOnly={editingVariant.maxStand !== null}
+                    disabled={editingVariant.maxStand === null}
                     aria-label="Configured maximum stand"
                   />
                 </label>
@@ -1036,10 +1298,10 @@ export function ProductMetadataManager({
                   <span>Max backing</span>
                   <input
                     type="number"
-                    value={editingProduct.maxBacking ?? ""}
+                    value={editingVariant.maxBacking ?? ""}
                     placeholder="Disabled"
-                    readOnly={editingProduct.maxBacking !== null}
-                    disabled={editingProduct.maxBacking === null}
+                    readOnly={editingVariant.maxBacking !== null}
+                    disabled={editingVariant.maxBacking === null}
                     aria-label="Configured maximum backing"
                   />
                 </label>
@@ -1047,10 +1309,10 @@ export function ProductMetadataManager({
                   <span>Max words</span>
                   <input
                     type="number"
-                    value={editingProduct.maxWords ?? ""}
+                    value={editingVariant.maxWords ?? ""}
                     placeholder="Disabled"
-                    readOnly={editingProduct.maxWords !== null}
-                    disabled={editingProduct.maxWords === null}
+                    readOnly={editingVariant.maxWords !== null}
+                    disabled={editingVariant.maxWords === null}
                     aria-label="Configured maximum words"
                   />
                 </label>
@@ -1059,8 +1321,8 @@ export function ProductMetadataManager({
 
               <p className="editor-note">
                 Material, subtype, available properties, and component colors are saved
-                here. Faire details stay unchanged, and shared lists and limits are managed
-                in Config.
+                for this variant. Faire names and IDs stay unchanged, and shared lists and
+                limits are managed in Config.
               </p>
               <div className="product-editor-actions">
                 <button

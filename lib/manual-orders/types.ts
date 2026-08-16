@@ -15,9 +15,12 @@ export type ManualOrderStatus = (typeof MANUAL_ORDER_STATUSES)[number];
 export interface ManualOrderItem {
   id: string;
   productId: string;
+  variantId: string | null;
   quantity: number;
   position: number;
   productName: string;
+  variantName: string | null;
+  variantIsArchived: boolean;
   productStatus: string | null;
   productType: string | null;
   productImageUrl: string | null;
@@ -37,6 +40,7 @@ export interface ManualOrder {
 
 export interface ManualOrderItemInput {
   productId: string;
+  variantId: string;
   quantity: number;
 }
 

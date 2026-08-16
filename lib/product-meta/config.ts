@@ -1,7 +1,7 @@
 import type {
   ProductColorOption,
-  ProductMetadata,
   ProductPropertyConfig,
+  ProductVariantMetadata,
 } from "./types";
 
 const SEEDED_AT = "2026-08-15T00:00:00.000Z";
@@ -60,7 +60,11 @@ function normalized(value: string | null): string | null {
 }
 
 export function findProductPropertyConfig(
-  product: Pick<ProductMetadata, "productType" | "subtype" | "material">,
+  product: {
+    productType: string | null;
+    subtype: string | null;
+    material: string | null;
+  },
   configs: ProductPropertyConfig[],
 ): ProductPropertyConfig | null {
   const material = normalized(product.material);
@@ -96,13 +100,21 @@ export function findProductPropertyConfig(
 }
 
 export function applyProductPropertyConfig(
-  product: ProductMetadata,
+  variant: ProductVariantMetadata,
+  productType: string | null,
   configs: ProductPropertyConfig[],
-): ProductMetadata {
-  const config = findProductPropertyConfig(product, configs);
+): ProductVariantMetadata {
+  const config = findProductPropertyConfig(
+    {
+      productType,
+      subtype: variant.subtype,
+      material: variant.material,
+    },
+    configs,
+  );
 
   return {
-    ...product,
+    ...variant,
     maxStand: config?.maxStand ?? null,
     maxBacking: config?.maxBacking ?? null,
     maxWords: config?.maxWords ?? null,

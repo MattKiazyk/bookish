@@ -11,8 +11,8 @@ import {
   updateManualOrder,
 } from "@/lib/manual-orders/store";
 import {
-  assertPublishedManualOrderProducts,
-  newManualOrderProductIds,
+  assertAvailableManualOrderVariants,
+  newManualOrderVariantSelections,
 } from "@/lib/manual-orders/validation";
 import {
   loadCurrentFaireOAuthProductCatalog,
@@ -75,8 +75,8 @@ async function replaceManualOrder(
     const existing = await getManualOrder(id);
     if (!existing) throw notFound();
 
-    assertPublishedManualOrderProducts(
-      newManualOrderProductIds(existing.items, input.items),
+    assertAvailableManualOrderVariants(
+      newManualOrderVariantSelections(existing.items, input.items),
       catalog.feed.products,
     );
     const order = await updateManualOrder(id, input);

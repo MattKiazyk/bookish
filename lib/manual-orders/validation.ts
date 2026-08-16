@@ -87,6 +87,7 @@ function parseItem(value: unknown, index: number): ManualOrderItemInput {
   }
 
   const productId = requiredString(item.productId, `Item ${index + 1} product`);
+  const variantId = requiredString(item.variantId, `Item ${index + 1} variant`);
   if (
     typeof item.quantity !== "number" ||
     !Number.isSafeInteger(item.quantity) ||
@@ -95,7 +96,7 @@ function parseItem(value: unknown, index: number): ManualOrderItemInput {
     throw invalid(`Item ${index + 1} quantity must be a positive whole number.`);
   }
 
-  return { productId, quantity: item.quantity };
+  return { productId, variantId, quantity: item.quantity };
 }
 
 export function parseManualOrderInput(
@@ -133,50 +134,64 @@ export function parseManualOrderInput(
   };
 }
 
-export function newManualOrderProductIds(
-  existingItems: readonly Pick<ManualOrderItemInput, "productId">[],
-  requestedItems: readonly Pick<ManualOrderItemInput, "productId">[],
-): string[] {
-  const existingProductIds = new Set(
-    existingItems.map((item) => item.productId),
-  );
-  const result: string[] = [];
+export type ManualOrderVariantSelection = Pick<
+  ManualOrderItemInput,
+  "productId" | "variantId"
+>;
+
+function selectionKey(selection: {
+  productId: string;
+  variantId: string | null;
+}): string {
+  return JSON.stringify([selection.productId, selection.variantId]);
+}
+
+export function newManualOrderVariantSelections(
+  existingItems: readonly {
+    productId: string;
+    variantId: string | null;
+  }[],
+  requestedItems: readonly ManualOrderVariantSelection[],
+): ManualOrderVariantSelection[] {
+  const existingSelections = new Set(existingItems.map(selectionKey));
+  const result: ManualOrderVariantSelection[] = [];
   const seen = new Set<string>();
 
   for (const item of requestedItems) {
-    if (
-      !existingProductIds.has(item.productId) &&
-      !seen.has(item.productId)
-    ) {
-      seen.add(item.productId);
-      result.push(item.productId);
+    const key = selectionKey(item);
+    if (!existingSelections.has(key) && !seen.has(key)) {
+      seen.add(key);
+      result.push({ productId: item.productId, variantId: item.variantId });
     }
   }
   return result;
 }
 
-export function assertPublishedManualOrderProducts(
-  productIds: readonly string[],
+export function assertAvailableManualOrderVariants(
+  selections: readonly ManualOrderVariantSelection[],
   currentProducts: readonly FaireProductSource[],
 ): void {
-  if (productIds.length === 0) return;
+  if (selections.length === 0) return;
 
-  const publishedProductIds = new Set(
+  const publishedProducts = new Map(
     currentProducts
       .filter(
         (product) => product.productStatus?.toUpperCase() === "PUBLISHED",
       )
-      .map((product) => product.productId),
+      .map((product) => [product.productId, product] as const),
   );
-  const unavailable = productIds.filter(
-    (productId) => !publishedProductIds.has(productId),
+  const unavailable = selections.filter(
+    ({ productId, variantId }) =>
+      !publishedProducts
+        .get(productId)
+        ?.variants.some((variant) => variant.variantId === variantId),
   );
   if (unavailable.length > 0) {
     throw new ManualOrderValidationError(
-      "MANUAL_ORDER_PRODUCT_UNAVAILABLE",
+      "MANUAL_ORDER_VARIANT_UNAVAILABLE",
       unavailable.length === 1
-        ? "The selected product is not a current Published Faire product."
-        : "One or more selected products are not current Published Faire products.",
+        ? "The selected variant is not available on a current Published Faire product."
+        : "One or more selected variants are not available on current Published Faire products.",
     );
   }
 }

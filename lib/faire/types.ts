@@ -63,12 +63,21 @@ export interface ImportOrdersResponse {
 }
 
 /** Read-only Faire fields used as the source of local product records. */
+export interface FaireProductVariantSource {
+  variantId: string;
+  /** Faire's original name, even when the sole variant displays as Default. */
+  variantName: string;
+  position: number;
+  isDefault: boolean;
+}
+
 export interface FaireProductSource {
   productId: string;
   productName: string;
   productStatus: string | null;
   productType: string | null;
   productImageUrl: string | null;
+  variants: FaireProductVariantSource[];
 }
 
 export interface FaireProductsResponse {

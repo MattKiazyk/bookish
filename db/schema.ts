@@ -3,9 +3,11 @@ import {
   bigint,
   boolean,
   check,
+  foreignKey,
   index,
   integer,
   pgTable,
+  primaryKey,
   text,
 } from "drizzle-orm/pg-core";
 
@@ -25,6 +27,41 @@ export const productMetadata = pgTable("product_metadata", {
   wordsColor: text("words_color"),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const productVariantMetadata = pgTable(
+  "product_variant_metadata",
+  {
+    productId: text("product_id")
+      .notNull()
+      .references(() => productMetadata.productId, { onDelete: "cascade" }),
+    variantId: text("variant_id").notNull(),
+    variantName: text("variant_name").notNull(),
+    position: integer("position").notNull().default(0),
+    isDefault: boolean("is_default").notNull().default(false),
+    isArchived: boolean("is_archived").notNull().default(false),
+    needsMetadata: boolean("needs_metadata").notNull().default(true),
+    material: text("material"),
+    subtype: text("subtype"),
+    hasStand: boolean("has_stand").notNull().default(false),
+    hasSticker: boolean("has_sticker").notNull().default(false),
+    hasBacking: boolean("has_backing").notNull().default(false),
+    standColor: text("stand_color"),
+    backingColor: text("backing_color"),
+    wordsColor: text("words_color"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({
+      name: "product_variant_metadata_product_variant_pk",
+      columns: [table.productId, table.variantId],
+    }),
+    index("product_variant_metadata_product_id_idx").on(table.productId),
+    check(
+      "product_variant_metadata_position_nonnegative",
+      sql`${table.position} >= 0`,
+    ),
+  ],
+);
 
 export const productColorOption = pgTable("product_color_option", {
   id: text("id").primaryKey(),
@@ -80,6 +117,7 @@ export const manualOrderItem = pgTable(
     productId: text("product_id")
       .notNull()
       .references(() => productMetadata.productId),
+    variantId: text("variant_id"),
     quantity: bigint("quantity", { mode: "number" }).notNull(),
     position: integer("position").notNull(),
   },
@@ -89,6 +127,18 @@ export const manualOrderItem = pgTable(
       table.position,
     ),
     index("manual_order_item_product_id_idx").on(table.productId),
+    index("manual_order_item_product_variant_idx").on(
+      table.productId,
+      table.variantId,
+    ),
+    foreignKey({
+      name: "manual_order_item_product_variant_fk",
+      columns: [table.productId, table.variantId],
+      foreignColumns: [
+        productVariantMetadata.productId,
+        productVariantMetadata.variantId,
+      ],
+    }),
     check("manual_order_item_quantity_positive", sql`${table.quantity} > 0`),
     check("manual_order_item_position_nonnegative", sql`${table.position} >= 0`),
   ],

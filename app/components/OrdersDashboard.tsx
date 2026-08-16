@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type {
@@ -14,7 +15,10 @@ import type {
   ImportedOrder,
   ImportOrdersResponse,
 } from "@/lib/faire/types";
-import type { ManualOrder } from "@/lib/manual-orders/types";
+import type {
+  ManualOrder,
+  ManualOrdersResponse,
+} from "@/lib/manual-orders/types";
 import {
   ProductMetadataManager,
   type ProductMetadataLoadState,
@@ -23,10 +27,12 @@ import { PropertyConfigManager } from "@/app/components/PropertyConfigManager";
 import type { ProductMetadata } from "@/lib/product-meta/types";
 import {
   orderIsPendingShipment,
+  resolveProductVariantMetadata,
   summarizeOrderComponents,
   summarizeOrdersComponents,
   type OrderComponent,
   type OrderComponentSummary,
+  type OrderVariantIssue,
 } from "@/lib/orders/component-summary";
 import {
   faireOrderToWorkspaceOrder,
@@ -82,6 +88,29 @@ function componentSummaryGroups(summary: OrderComponentSummary) {
       missingProducts: summary.missing[key],
     }))
     .filter((group) => group.totals.length > 0 || group.missingProducts.length > 0);
+}
+
+function variantDisplayName(
+  variant: ReturnType<typeof resolveProductVariantMetadata>,
+  fallback: string | null,
+): string {
+  if (variant?.isDefault) return "Default";
+  return variant?.variantName || fallback || "Unknown variant";
+}
+
+function variantIssueMessage(issue: OrderVariantIssue): string {
+  switch (issue.reason) {
+    case "product_id_missing":
+      return "Faire did not provide a product ID for this order line.";
+    case "product_metadata_missing":
+      return "This product is not in the current Faire catalog.";
+    case "variant_id_required":
+      return "This multi-variant product does not include a variant ID.";
+    case "variant_metadata_missing":
+      return "This variant is not available in the synced product metadata.";
+    case "variant_metadata_required":
+      return "This variant is new and its production metadata has not been configured.";
+  }
 }
 
 const workspaceTabs: Array<{ value: WorkspaceTab; label: string }> = [
@@ -220,7 +249,8 @@ export function OrdersDashboard({
   missingEnvironment,
 }: OrdersDashboardProps) {
   const [faireOrders, setFaireOrders] = useState<ImportedOrder[]>([]);
-  const [manualOrders] = useState<ManualOrder[]>(initialManualOrders);
+  const [manualOrders, setManualOrders] =
+    useState<ManualOrder[]>(initialManualOrders);
   const [productMetadata, setProductMetadata] = useState<ProductMetadata[]>([]);
   const [productMetadataLoadState, setProductMetadataLoadState] =
     useState<ProductMetadataLoadState>(
@@ -229,9 +259,13 @@ export function OrdersDashboard({
   const [productMetadataRefreshVersion, setProductMetadataRefreshVersion] =
     useState(0);
   const [requestedProductId, setRequestedProductId] = useState<string | null>(null);
+  const [requestedVariantId, setRequestedVariantId] = useState<string | null>(null);
   const [missingComponentDialog, setMissingComponentDialog] = useState<{
     orderId: string | null;
     component: OrderComponent;
+  } | null>(null);
+  const [variantIssueDialog, setVariantIssueDialog] = useState<{
+    orderId: string | null;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("orders");
   const [filter, setFilter] = useState<OrderFilter>("OPEN");
@@ -243,6 +277,7 @@ export function OrdersDashboard({
     importedAt: string;
     pageCount: number;
   } | null>(null);
+  const refreshedManualOrdersAfterProductSync = useRef(false);
   const visibleProductMetadata = connectionConfigured
     ? productMetadata
     : EMPTY_PRODUCT_METADATA;
@@ -308,7 +343,34 @@ export function OrdersDashboard({
       products,
     };
   }, [missingComponentDialog, orders, productMetadataById, unshippedOrders]);
-  const clearRequestedProduct = useCallback(() => setRequestedProductId(null), []);
+  const variantIssueDialogData = useMemo(() => {
+    if (!variantIssueDialog) return null;
+    const order = variantIssueDialog.orderId
+      ? orders.find((candidate) => candidate.id === variantIssueDialog.orderId) ?? null
+      : null;
+    if (variantIssueDialog.orderId && !order) return null;
+    const scopedOrders = order ? [order] : unshippedOrders;
+    const issues = summarizeOrdersComponents(
+      scopedOrders,
+      productMetadataById,
+    ).variantIssues;
+    if (issues.length === 0) return null;
+
+    return { order, orderCount: scopedOrders.length, issues };
+  }, [orders, productMetadataById, unshippedOrders, variantIssueDialog]);
+  const clearRequestedProduct = useCallback(() => {
+    setRequestedProductId(null);
+    setRequestedVariantId(null);
+  }, []);
+
+  const editProductVariant = useCallback(
+    (productId: string, variantId: string | null) => {
+      setRequestedProductId(productId);
+      setRequestedVariantId(variantId);
+      setActiveTab("products");
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!missingComponentDialog) return;
@@ -320,6 +382,46 @@ export function OrdersDashboard({
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [missingComponentDialog]);
+
+  useEffect(() => {
+    if (!variantIssueDialog) return;
+
+    function closeOnEscape(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") setVariantIssueDialog(null);
+    }
+
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [variantIssueDialog]);
+
+  useEffect(() => {
+    if (
+      !manualOrdersAuthorized ||
+      productMetadataLoadState !== "ready" ||
+      refreshedManualOrdersAfterProductSync.current
+    ) {
+      return;
+    }
+
+    refreshedManualOrdersAfterProductSync.current = true;
+    let cancelled = false;
+    void (async () => {
+      const response = await fetch("/api/manual-orders", {
+        headers: { Accept: "application/json" },
+      }).catch(() => null);
+      if (!response?.ok || cancelled) return;
+      const payload = (await response.json().catch(() => null)) as
+        | ManualOrdersResponse
+        | null;
+      if (!cancelled && Array.isArray(payload?.orders)) {
+        setManualOrders(payload.orders);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [manualOrdersAuthorized, productMetadataLoadState]);
 
   async function importOrders() {
     if (!connectionConfigured || isImporting) return;
@@ -636,7 +738,10 @@ export function OrdersDashboard({
             )}
           </div>
 
-          {orders.length > 0 && unshippedComponentGroups.length > 0 && (
+          {orders.length > 0 &&
+            (unshippedComponentGroups.length > 0 ||
+              (productMetadataLoadState === "ready" &&
+                unshippedComponentSummary.variantIssues.length > 0)) && (
             <section
               className="production-summary-section"
               aria-label="Summary for orders not yet shipped"
@@ -652,45 +757,73 @@ export function OrdersDashboard({
                   <span>Shipped, delivered, and canceled excluded</span>
                 </p>
               </div>
-              <div
-                className="order-component-summary production-component-summary"
-                aria-label="Component totals across unshipped orders by color"
-              >
-                {unshippedComponentGroups.map((group) => (
-                  <div className="order-component-group" key={group.key}>
-                    <strong>{group.label}</strong>
-                    <div className="order-component-pills">
-                      {group.totals.map((total) => (
-                        <span className="order-component-pill" key={total.color}>
-                          <span>{total.color}</span>
-                          <b>{total.quantity}</b>
-                        </span>
-                      ))}
-                      {group.missingProducts.length > 0 && (
-                        <button
-                          className="order-component-unknown"
-                          type="button"
-                          aria-haspopup="dialog"
-                          onClick={() =>
-                            setMissingComponentDialog({
-                              orderId: null,
-                              component: group.key,
-                            })
-                          }
-                        >
-                          <span>Unknown</span>
-                          <b>
-                            {group.missingProducts.reduce(
-                              (total, product) => total + product.quantity,
-                              0,
-                            )}
-                          </b>
-                        </button>
-                      )}
+              {unshippedComponentGroups.length > 0 ? (
+                <div
+                  className="order-component-summary production-component-summary"
+                  aria-label="Component totals across unshipped orders by color"
+                >
+                  {unshippedComponentGroups.map((group) => (
+                    <div className="order-component-group" key={group.key}>
+                      <strong>{group.label}</strong>
+                      <div className="order-component-pills">
+                        {group.totals.map((total) => (
+                          <span className="order-component-pill" key={total.color}>
+                            <span>{total.color}</span>
+                            <b>{total.quantity}</b>
+                          </span>
+                        ))}
+                        {group.missingProducts.length > 0 ? (
+                          <button
+                            className="order-component-unknown"
+                            type="button"
+                            aria-haspopup="dialog"
+                            onClick={() =>
+                              setMissingComponentDialog({
+                                orderId: null,
+                                component: group.key,
+                              })
+                            }
+                          >
+                            <span>Unknown</span>
+                            <b>
+                              {group.missingProducts.reduce(
+                                (total, product) => total + product.quantity,
+                                0,
+                              )}
+                            </b>
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : null}
+              {productMetadataLoadState === "ready" &&
+              unshippedComponentSummary.variantIssues.length > 0 ? (
+                <button
+                  className="variant-metadata-alert"
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => setVariantIssueDialog({ orderId: null })}
+                >
+                  <span>
+                    <strong>Variant metadata needs attention</strong>
+                    <small>
+                      {unshippedComponentSummary.variantIssues.length}{" "}
+                      {unshippedComponentSummary.variantIssues.length === 1
+                        ? "variant"
+                        : "variants"}{" "}
+                      could not be used safely in production totals.
+                    </small>
+                  </span>
+                  <b>
+                    {unshippedComponentSummary.variantIssues.reduce(
+                      (total, issue) => total + issue.quantity,
+                      0,
+                    )}
+                  </b>
+                </button>
+              ) : null}
             </section>
           )}
 
@@ -815,7 +948,7 @@ export function OrdersDashboard({
                   </div>
                 </div>
 
-                {componentGroups.length > 0 && (
+                {componentGroups.length > 0 ? (
                   <div
                     className="order-component-summary"
                     aria-label="Order component totals by color"
@@ -830,7 +963,7 @@ export function OrdersDashboard({
                               <b>{total.quantity}</b>
                             </span>
                           ))}
-                          {group.missingProducts.length > 0 && (
+                          {group.missingProducts.length > 0 ? (
                             <button
                               className="order-component-unknown"
                               type="button"
@@ -850,12 +983,33 @@ export function OrdersDashboard({
                                 )}
                               </b>
                             </button>
-                          )}
+                          ) : null}
                         </div>
                       </div>
                     ))}
                   </div>
-                )}
+                ) : null}
+
+                {productMetadataLoadState === "ready" &&
+                componentSummary.variantIssues.length > 0 ? (
+                  <button
+                    className="variant-metadata-alert order-variant-metadata-alert"
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => setVariantIssueDialog({ orderId: order.id })}
+                  >
+                    <span>
+                      <strong>Variant metadata needs attention</strong>
+                      <small>Open the unmatched order lines.</small>
+                    </span>
+                    <b>
+                      {componentSummary.variantIssues.reduce(
+                        (total, issue) => total + issue.quantity,
+                        0,
+                      )}
+                    </b>
+                  </button>
+                ) : null}
 
                 <details className="order-details">
                   <summary>
@@ -867,12 +1021,20 @@ export function OrdersDashboard({
                   <div className="line-item-list">
                     {order.items.length ? (
                       order.items.map((item) => {
-                        const metadata = item.productId
+                        const product = item.productId
                           ? productMetadataById.get(item.productId)
                           : undefined;
-                        const productName = metadata?.productName ?? item.productName;
+                        const variant = resolveProductVariantMetadata(
+                          product,
+                          item.variantId,
+                        );
+                        const productName = product?.productName ?? item.productName;
                         const productImageUrl =
-                          metadata?.productImageUrl ?? item.productImageUrl;
+                          product?.productImageUrl ?? item.productImageUrl;
+                        const displayedVariantName = variantDisplayName(
+                          variant,
+                          item.variantName,
+                        );
 
                         return (
                           <div className="line-item" key={item.id}>
@@ -892,14 +1054,19 @@ export function OrdersDashboard({
                             )}
                             <div className="product-copy">
                               <div className="product-title-row">
-                                {metadata ? (
+                                {product ? (
                                   <button
                                     className="order-product-trigger"
                                     type="button"
-                                    onClick={() => setRequestedProductId(metadata.productId)}
+                                    onClick={() =>
+                                      editProductVariant(
+                                        product.productId,
+                                        variant?.variantId ?? item.variantId,
+                                      )
+                                    }
                                     aria-haspopup="dialog"
                                     aria-controls="product-editor"
-                                    aria-label={`Edit metadata for ${productName}`}
+                                    aria-label={`Edit metadata for ${productName}, ${displayedVariantName}`}
                                   >
                                     <span>{productName}</span>
                                     <span aria-hidden="true">Edit →</span>
@@ -913,20 +1080,21 @@ export function OrdersDashboard({
                                   </span>
                                 )}
                               </div>
-                              {!isManualOrder && (
-                                <p>
-                                  {[item.variantName, item.sku ? `SKU ${item.sku}` : null]
-                                    .filter(Boolean)
-                                    .join(" · ") || "No variant details"}
-                                </p>
-                              )}
+                              <p>
+                                {[
+                                  displayedVariantName,
+                                  !isManualOrder && item.sku ? `SKU ${item.sku}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </p>
                               <div className="product-facts">
                                 <span>Qty {item.quantity}</span>
                                 {item.state && <span>{statusLabel(item.state)}</span>}
                                 {item.productId && <span>Product {item.productId}</span>}
                                 {item.variantId && <span>Variant {item.variantId}</span>}
                               </div>
-                              {metadata ? (
+                              {variant ? (
                                 <div
                                   className="order-product-meta"
                                   aria-label="BookishBirdCo custom production metadata"
@@ -934,27 +1102,35 @@ export function OrdersDashboard({
                                   <span className="order-product-meta-label">
                                     Custom production metadata
                                   </span>
-                                  {metadata.productType && <span>{metadata.productType}</span>}
-                                  {metadata.subtype && (
-                                    <span>Subtype · {metadata.subtype}</span>
-                                  )}
-                                  {metadata.material && <span>{metadata.material}</span>}
-                                  {metadata.standColor && (
-                                    <span>Stand color · {metadata.standColor}</span>
-                                  )}
-                                  {metadata.backingColor && (
-                                    <span>Backing color · {metadata.backingColor}</span>
-                                  )}
-                                  {metadata.wordsColor && (
-                                    <span>Words color · {metadata.wordsColor}</span>
-                                  )}
-                                  {metadata.hasStand && (
-                                    <span>Stand</span>
-                                  )}
-                                  {metadata.hasSticker && <span>Sticker</span>}
-                                  {metadata.hasBacking && (
-                                    <span>Backing</span>
-                                  )}
+                                  {variant.needsMetadata ? (
+                                    <span className="order-product-meta-warning">
+                                      Needs metadata
+                                    </span>
+                                  ) : null}
+                                  {variant.isArchived ? (
+                                    <span className="order-product-meta-warning">
+                                      Archived variant
+                                    </span>
+                                  ) : null}
+                                  {product?.productType ? (
+                                    <span>{product.productType}</span>
+                                  ) : null}
+                                  {variant.subtype ? (
+                                    <span>Subtype · {variant.subtype}</span>
+                                  ) : null}
+                                  {variant.material ? <span>{variant.material}</span> : null}
+                                  {variant.standColor ? (
+                                    <span>Stand color · {variant.standColor}</span>
+                                  ) : null}
+                                  {variant.backingColor ? (
+                                    <span>Backing color · {variant.backingColor}</span>
+                                  ) : null}
+                                  {variant.wordsColor ? (
+                                    <span>Words color · {variant.wordsColor}</span>
+                                  ) : null}
+                                  {variant.hasStand ? <span>Stand</span> : null}
+                                  {variant.hasSticker ? <span>Sticker</span> : null}
+                                  {variant.hasBacking ? <span>Backing</span> : null}
                                 </div>
                               ) : productMetadataLoadState === "loading" ? (
                                 <p className="order-product-meta-missing">
@@ -970,7 +1146,11 @@ export function OrdersDashboard({
                                 </p>
                               ) : (
                                 <p className="order-product-meta-missing">
-                                  No custom metadata for this product ID.
+                                  {product
+                                    ? item.variantId
+                                      ? `No metadata matches variant ${item.variantId}.`
+                                      : "This multi-variant product needs a variant ID."
+                                    : "No custom metadata for this product ID."}
                                 </p>
                               )}
                               {item.customizations.length > 0 && (
@@ -1012,6 +1192,7 @@ export function OrdersDashboard({
             faireConnected={connectionConfigured}
             refreshVersion={productMetadataRefreshVersion}
             requestedProductId={requestedProductId}
+            requestedVariantId={requestedVariantId}
             onProductsChange={setProductMetadata}
             onLoadStateChange={setProductMetadataLoadState}
             onRequestedProductHandled={clearRequestedProduct}
@@ -1079,14 +1260,18 @@ export function OrdersDashboard({
             <div className="unknown-component-products">
               {missingComponentDialogData.products.map((product) => {
                 const metadata = productMetadataById.get(product.productId);
+                const variant = resolveProductVariantMetadata(
+                  metadata,
+                  product.variantId,
+                );
                 return (
                   <button
                     className="unknown-component-product"
-                    key={product.productId}
+                    key={`${product.productId}:${product.variantId}`}
                     type="button"
                     onClick={() => {
                       setMissingComponentDialog(null);
-                      setRequestedProductId(product.productId);
+                      editProductVariant(product.productId, product.variantId);
                     }}
                   >
                     {metadata?.productImageUrl ? (
@@ -1105,7 +1290,10 @@ export function OrdersDashboard({
                     )}
                     <span className="unknown-component-product-copy">
                       <strong>{product.productName}</strong>
-                      <span>{product.quantity} ordered</span>
+                      <span>
+                        {variantDisplayName(variant, product.variantName)} ·{" "}
+                        {product.quantity} ordered
+                      </span>
                     </span>
                     <span className="unknown-component-edit">Edit →</span>
                   </button>
@@ -1115,6 +1303,96 @@ export function OrdersDashboard({
           </section>
         </div>
       )}
+
+      {variantIssueDialogData ? (
+        <div
+          className="unknown-component-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.currentTarget === event.target) {
+              setVariantIssueDialog(null);
+            }
+          }}
+        >
+          <section
+            aria-labelledby="variant-issue-title"
+            aria-modal="true"
+            className="unknown-component-dialog variant-issue-dialog"
+            role="dialog"
+          >
+            <div className="unknown-component-dialog-header">
+              <div>
+                <span>Variant metadata review</span>
+                <h2 id="variant-issue-title">Variant details need attention</h2>
+                <p>
+                  {variantIssueDialogData.order
+                    ? `Order ${variantIssueDialogData.order.displayId || variantIssueDialogData.order.id}`
+                    : `Across ${variantIssueDialogData.orderCount} unshipped ${variantIssueDialogData.orderCount === 1 ? "order" : "orders"}`}
+                </p>
+              </div>
+              <button
+                aria-label="Close variant metadata issue list"
+                className="unknown-component-close"
+                type="button"
+                onClick={() => setVariantIssueDialog(null)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="unknown-component-help">
+              These order lines were left out of production totals instead of
+              borrowing metadata from another variant.
+            </p>
+            <div className="unknown-component-products">
+              {variantIssueDialogData.issues.map((issue) => {
+                const canOpenProduct = Boolean(
+                  issue.productId && productMetadataById.has(issue.productId),
+                );
+                const content = (
+                  <>
+                    <span className="unknown-component-monogram" aria-hidden="true">
+                      {issue.productName.charAt(0).toUpperCase() || "P"}
+                    </span>
+                    <span className="unknown-component-product-copy">
+                      <strong>{issue.productName}</strong>
+                      <span>
+                        {issue.variantName || issue.variantId || "Variant unavailable"}
+                        {" · "}
+                        {issue.quantity} ordered
+                      </span>
+                      <small>{variantIssueMessage(issue)}</small>
+                    </span>
+                    {canOpenProduct ? (
+                      <span className="unknown-component-edit">Review →</span>
+                    ) : null}
+                  </>
+                );
+
+                return canOpenProduct && issue.productId ? (
+                  <button
+                    className="unknown-component-product"
+                    key={`${issue.reason}:${issue.productId}:${issue.variantId ?? "none"}`}
+                    type="button"
+                    onClick={() => {
+                      setVariantIssueDialog(null);
+                      editProductVariant(issue.productId!, issue.variantId);
+                    }}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  <div
+                    className="unknown-component-product unresolved"
+                    key={`${issue.reason}:${issue.productId ?? "none"}:${issue.variantId ?? "none"}`}
+                  >
+                    {content}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      ) : null}
 
       <footer>
         <span>BookishBirdCo</span>

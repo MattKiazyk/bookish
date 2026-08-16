@@ -8,7 +8,7 @@ import {
   createManualOrder,
   listManualOrders,
 } from "@/lib/manual-orders/store";
-import { assertPublishedManualOrderProducts } from "@/lib/manual-orders/validation";
+import { assertAvailableManualOrderVariants } from "@/lib/manual-orders/validation";
 import {
   loadCurrentFaireOAuthProductCatalog,
   verifyFaireOAuthRequestAuthorization,
@@ -41,10 +41,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const catalog = await loadCurrentFaireOAuthProductCatalog(request);
     const input = await readManualOrderInput(request);
-    assertPublishedManualOrderProducts(
-      [...new Set(input.items.map((item) => item.productId))],
-      catalog.feed.products,
-    );
+    assertAvailableManualOrderVariants(input.items, catalog.feed.products);
     const order = await createManualOrder(input);
     return Response.json(
       { order },

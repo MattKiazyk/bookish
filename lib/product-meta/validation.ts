@@ -1,15 +1,18 @@
 import type {
+  ProductColorCreate,
+  ProductColorOption,
   ProductMetadata,
   ProductMetadataExport,
   ProductMetadataPatch,
-  ProductColorCreate,
-  ProductColorOption,
   ProductPropertyConfig,
   ProductPropertyConfigPatch,
+  ProductVariantMetadata,
 } from "./types";
 
 const PRODUCT_ID_PATTERN = /^p_[A-Za-z0-9_-]+$/;
+const VARIANT_ID_PATTERN = /^(?:po_[A-Za-z0-9_-]+|default:p_[A-Za-z0-9_-]+)$/;
 const PRODUCT_ID_MAX_LENGTH = 128;
+const VARIANT_ID_MAX_LENGTH = 256;
 const PRODUCT_NAME_MAX_LENGTH = 512;
 const PRODUCT_IMAGE_URL_MAX_LENGTH = 2048;
 const SHORT_TEXT_MAX_LENGTH = 128;
@@ -22,8 +25,40 @@ const COLOR_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 export const MAX_PRODUCT_METADATA_IMPORTS = 10_000;
+export const MAX_PRODUCT_VARIANT_METADATA_IMPORTS = 50_000;
 
 const PRODUCT_FIELDS = new Set([
+  "productId",
+  "productName",
+  "productStatus",
+  "productType",
+  "productImageUrl",
+  "variants",
+]);
+
+const VARIANT_FIELDS = new Set([
+  "productId",
+  "variantId",
+  "variantName",
+  "position",
+  "isDefault",
+  "isArchived",
+  "needsMetadata",
+  "material",
+  "subtype",
+  "hasStand",
+  "hasSticker",
+  "hasBacking",
+  "standColor",
+  "backingColor",
+  "wordsColor",
+  "maxStand",
+  "maxBacking",
+  "maxWords",
+  "updatedAt",
+]);
+
+const LEGACY_PRODUCT_FIELDS = new Set([
   "productId",
   "productName",
   "productStatus",
@@ -45,6 +80,7 @@ const PRODUCT_FIELDS = new Set([
 
 const PATCH_FIELDS = new Set([
   "productId",
+  "variantId",
   "material",
   "subtype",
   "hasStand",
@@ -75,6 +111,23 @@ const CONFIG_PATCH_FIELDS = new Set([
 
 const COLOR_FIELDS = new Set(["id", "name", "createdAt"]);
 const COLOR_CREATE_FIELDS = new Set(["name"]);
+
+export interface LegacyProductMetadataSeedProduct {
+  productId: string;
+  productName: string;
+  productStatus: string | null;
+  productType: string | null;
+  productImageUrl: string | null;
+  material: string | null;
+  subtype: string | null;
+  hasStand: boolean;
+  hasSticker: boolean;
+  hasBacking: boolean;
+  standColor: string | null;
+  backingColor: string | null;
+  wordsColor: string | null;
+  updatedAt: string;
+}
 
 export class ProductMetadataValidationError extends Error {
   readonly code: string;
@@ -125,6 +178,23 @@ function readProductId(value: unknown, label: string): string {
   return productId;
 }
 
+function readVariantId(value: unknown, label: string): string {
+  if (typeof value !== "string") {
+    invalid(`${label} must be a string.`);
+  }
+
+  const variantId = value.trim();
+  if (
+    variantId.length > VARIANT_ID_MAX_LENGTH ||
+    !VARIANT_ID_PATTERN.test(variantId)
+  ) {
+    invalid(
+      `${label} must be a Faire variant ID beginning with po_ or a valid synthetic default ID.`,
+    );
+  }
+  return variantId;
+}
+
 function readRequiredString(
   value: unknown,
   label: string,
@@ -142,10 +212,7 @@ function readRequiredString(
   return text;
 }
 
-function readNullableString(
-  value: unknown,
-  label: string,
-): string | null {
+function readNullableString(value: unknown, label: string): string | null {
   if (value === null) {
     return null;
   }
@@ -238,13 +305,72 @@ function readTimestamp(value: unknown, label: string): string {
   return new Date(milliseconds).toISOString();
 }
 
+function readVariant(
+  value: unknown,
+  index: number,
+  productId: string,
+): ProductVariantMetadata {
+  const label = `products[].variants[${index}]`;
+  const record = requireRecord(value, label);
+  rejectUnknownFields(record, VARIANT_FIELDS, label);
+  const variantProductId = readProductId(record.productId, `${label}.productId`);
+  if (variantProductId !== productId) {
+    invalid(`${label}.productId must match its parent product.`);
+  }
+
+  return {
+    productId: variantProductId,
+    variantId: readVariantId(record.variantId, `${label}.variantId`),
+    variantName: readRequiredString(
+      record.variantName,
+      `${label}.variantName`,
+      PRODUCT_NAME_MAX_LENGTH,
+    ),
+    position: readNonnegativeInteger(record.position, `${label}.position`),
+    isDefault: readBoolean(record.isDefault, `${label}.isDefault`),
+    isArchived: readBoolean(record.isArchived, `${label}.isArchived`),
+    needsMetadata: readBoolean(
+      record.needsMetadata,
+      `${label}.needsMetadata`,
+    ),
+    material: readNullableString(record.material, `${label}.material`),
+    subtype: readNullableString(record.subtype, `${label}.subtype`),
+    hasStand: readBoolean(record.hasStand, `${label}.hasStand`),
+    hasSticker: readBoolean(record.hasSticker, `${label}.hasSticker`),
+    hasBacking: readBoolean(record.hasBacking, `${label}.hasBacking`),
+    standColor: readNullableString(record.standColor, `${label}.standColor`),
+    backingColor: readNullableString(
+      record.backingColor,
+      `${label}.backingColor`,
+    ),
+    wordsColor: readNullableString(record.wordsColor, `${label}.wordsColor`),
+    maxStand: readNullableNonnegativeInteger(
+      record.maxStand,
+      `${label}.maxStand`,
+    ),
+    maxBacking: readNullableNonnegativeInteger(
+      record.maxBacking,
+      `${label}.maxBacking`,
+    ),
+    maxWords: readNullableNonnegativeInteger(
+      record.maxWords,
+      `${label}.maxWords`,
+    ),
+    updatedAt: readTimestamp(record.updatedAt, `${label}.updatedAt`),
+  };
+}
+
 function readProduct(value: unknown, index: number): ProductMetadata {
   const label = `products[${index}]`;
   const record = requireRecord(value, label);
   rejectUnknownFields(record, PRODUCT_FIELDS, label);
+  const productId = readProductId(record.productId, `${label}.productId`);
+  if (!Array.isArray(record.variants)) {
+    invalid(`${label}.variants must be an array.`);
+  }
 
   return {
-    productId: readProductId(record.productId, `${label}.productId`),
+    productId,
     productName: readRequiredString(
       record.productName,
       `${label}.productName`,
@@ -259,39 +385,9 @@ function readProduct(value: unknown, index: number): ProductMetadata {
       record.productImageUrl,
       `${label}.productImageUrl`,
     ),
-    material: readNullableString(record.material, `${label}.material`),
-    subtype:
-      record.subtype === undefined
-        ? null
-        : readNullableString(record.subtype, `${label}.subtype`),
-    hasStand: readBoolean(record.hasStand, `${label}.hasStand`),
-    hasSticker: readBoolean(record.hasSticker, `${label}.hasSticker`),
-    hasBacking: readBoolean(record.hasBacking, `${label}.hasBacking`),
-    standColor:
-      record.standColor === undefined
-        ? null
-        : readNullableString(record.standColor, `${label}.standColor`),
-    backingColor:
-      record.backingColor === undefined
-        ? null
-        : readNullableString(record.backingColor, `${label}.backingColor`),
-    wordsColor:
-      record.wordsColor === undefined
-        ? null
-        : readNullableString(record.wordsColor, `${label}.wordsColor`),
-    maxStand: readNullableNonnegativeInteger(
-      record.maxStand,
-      `${label}.maxStand`,
+    variants: record.variants.map((variant, variantIndex) =>
+      readVariant(variant, variantIndex, productId),
     ),
-    maxBacking: readNullableNonnegativeInteger(
-      record.maxBacking,
-      `${label}.maxBacking`,
-    ),
-    maxWords: readNullableNonnegativeInteger(
-      record.maxWords,
-      `${label}.maxWords`,
-    ),
-    updatedAt: readTimestamp(record.updatedAt, `${label}.updatedAt`),
   };
 }
 
@@ -317,11 +413,7 @@ function readConfigId(value: unknown, label: string): string {
   }
 
   const id = value.trim();
-  if (
-    !id ||
-    id.length > CONFIG_ID_MAX_LENGTH ||
-    !CONFIG_ID_PATTERN.test(id)
-  ) {
+  if (!id || id.length > CONFIG_ID_MAX_LENGTH || !CONFIG_ID_PATTERN.test(id)) {
     invalid(`${label} must be a valid configuration ID.`);
   }
   return id;
@@ -369,58 +461,10 @@ function readConfig(value: unknown, index: number): ProductPropertyConfig {
   };
 }
 
-export function parseProductMetadataExport(
-  value: unknown,
-): ProductMetadataExport {
-  const record = requireRecord(value, "The import file");
-  rejectUnknownFields(
-    record,
-    new Set(["schemaVersion", "exportedAt", "products", "configs", "colors"]),
-    "The import file",
-  );
-
-  if (
-    record.schemaVersion !== 1 &&
-    record.schemaVersion !== 2 &&
-    record.schemaVersion !== 3
-  ) {
-    invalid("The import file uses an unsupported schema version.");
-  }
-  if (!Array.isArray(record.products)) {
-    invalid("The import file must contain a products array.");
-  }
-  if (record.products.length > MAX_PRODUCT_METADATA_IMPORTS) {
-    invalid(
-      `The import file cannot contain more than ${MAX_PRODUCT_METADATA_IMPORTS.toLocaleString()} products.`,
-    );
-  }
-  if (
-    (record.schemaVersion === 2 || record.schemaVersion === 3) &&
-    !Array.isArray(record.configs)
-  ) {
-    invalid("The import file must contain a configs array.");
-  }
-  if (record.configs !== undefined && !Array.isArray(record.configs)) {
-    invalid("The import file configs value must be an array.");
-  }
-  if (record.schemaVersion === 3 && !Array.isArray(record.colors)) {
-    invalid("The import file must contain a colors array.");
-  }
-  if (record.colors !== undefined && !Array.isArray(record.colors)) {
-    invalid("The import file colors value must be an array.");
-  }
-
-  const products = record.products.map(readProduct);
-  const configs = (record.configs ?? []).map(readConfig);
-  const colors = (record.colors ?? []).map(readColor);
-  const productIds = new Set<string>();
-  for (const product of products) {
-    if (productIds.has(product.productId)) {
-      invalid(`The import file contains duplicate product ID ${product.productId}.`);
-    }
-    productIds.add(product.productId);
-  }
-
+function validateConfigAndColorUniqueness(
+  configs: ProductPropertyConfig[],
+  colors: ProductColorOption[],
+): void {
   const configIds = new Set<string>();
   const configMatchers = new Set<string>();
   for (const config of configs) {
@@ -455,14 +499,137 @@ export function parseProductMetadataExport(
     }
     colorNames.add(normalizedName);
   }
+}
+
+export function parseProductMetadataExport(
+  value: unknown,
+): ProductMetadataExport {
+  const record = requireRecord(value, "The import file");
+  rejectUnknownFields(
+    record,
+    new Set(["schemaVersion", "exportedAt", "products", "configs", "colors"]),
+    "The import file",
+  );
+
+  if (record.schemaVersion !== 4) {
+    invalid("The import file uses an unsupported schema version.");
+  }
+  if (!Array.isArray(record.products)) {
+    invalid("The import file must contain a products array.");
+  }
+  if (record.products.length > MAX_PRODUCT_METADATA_IMPORTS) {
+    invalid(
+      `The import file cannot contain more than ${MAX_PRODUCT_METADATA_IMPORTS.toLocaleString()} products.`,
+    );
+  }
+  if (!Array.isArray(record.configs)) {
+    invalid("The import file must contain a configs array.");
+  }
+  if (!Array.isArray(record.colors)) {
+    invalid("The import file must contain a colors array.");
+  }
+
+  const products = record.products.map(readProduct);
+  const configs = record.configs.map(readConfig);
+  const colors = record.colors.map(readColor);
+  const productIds = new Set<string>();
+  let variantCount = 0;
+  for (const product of products) {
+    if (productIds.has(product.productId)) {
+      invalid(`The import file contains duplicate product ID ${product.productId}.`);
+    }
+    productIds.add(product.productId);
+
+    const variantIds = new Set<string>();
+    for (const variant of product.variants) {
+      if (variantIds.has(variant.variantId)) {
+        invalid(
+          `The import file contains duplicate variant ID ${variant.variantId} for ${product.productId}.`,
+        );
+      }
+      variantIds.add(variant.variantId);
+      variantCount += 1;
+    }
+  }
+  if (variantCount > MAX_PRODUCT_VARIANT_METADATA_IMPORTS) {
+    invalid(
+      `The import file cannot contain more than ${MAX_PRODUCT_VARIANT_METADATA_IMPORTS.toLocaleString()} variants.`,
+    );
+  }
+  validateConfigAndColorUniqueness(configs, colors);
 
   return {
-    schemaVersion: record.schemaVersion,
+    schemaVersion: 4,
     exportedAt: readTimestamp(record.exportedAt, "exportedAt"),
     products,
     configs,
     colors,
   };
+}
+
+/** Strict parser used only for the checked-in v1 legacy seed. */
+export function parseLegacyProductMetadataSeed(
+  value: unknown,
+): LegacyProductMetadataSeedProduct[] {
+  const root = requireRecord(value, "The legacy seed");
+  rejectUnknownFields(root, new Set(["schemaVersion", "exportedAt", "products"]), "The legacy seed");
+  if (root.schemaVersion !== 1 || !Array.isArray(root.products)) {
+    invalid("The checked-in legacy seed must use schema version 1.");
+  }
+  if (root.products.length > MAX_PRODUCT_METADATA_IMPORTS) {
+    invalid("The checked-in legacy seed contains too many products.");
+  }
+
+  const productIds = new Set<string>();
+  return root.products.map((value, index) => {
+    const label = `products[${index}]`;
+    const record = requireRecord(value, label);
+    rejectUnknownFields(record, LEGACY_PRODUCT_FIELDS, label);
+    const productId = readProductId(record.productId, `${label}.productId`);
+    if (productIds.has(productId)) {
+      invalid(`The legacy seed contains duplicate product ID ${productId}.`);
+    }
+    productIds.add(productId);
+
+    return {
+      productId,
+      productName: readRequiredString(
+        record.productName,
+        `${label}.productName`,
+        PRODUCT_NAME_MAX_LENGTH,
+      ),
+      productStatus: readNullableString(
+        record.productStatus,
+        `${label}.productStatus`,
+      ),
+      productType: readNullableString(
+        record.productType,
+        `${label}.productType`,
+      ),
+      productImageUrl: readNullableFaireImageUrl(
+        record.productImageUrl,
+        `${label}.productImageUrl`,
+      ),
+      material: readNullableString(record.material, `${label}.material`),
+      subtype: readNullableString(record.subtype ?? null, `${label}.subtype`),
+      hasStand: readBoolean(record.hasStand, `${label}.hasStand`),
+      hasSticker: readBoolean(record.hasSticker, `${label}.hasSticker`),
+      hasBacking: readBoolean(record.hasBacking, `${label}.hasBacking`),
+      standColor: readNullableString(
+        record.standColor ?? null,
+        `${label}.standColor`,
+      ),
+      backingColor: readNullableString(
+        record.backingColor ?? null,
+        `${label}.backingColor`,
+      ),
+      wordsColor: readNullableString(
+        record.wordsColor ?? null,
+        `${label}.wordsColor`,
+      ),
+      updatedAt: readTimestamp(record.updatedAt, `${label}.updatedAt`),
+    };
+  });
 }
 
 export function parseProductMetadataPatch(
@@ -471,7 +638,8 @@ export function parseProductMetadataPatch(
   const record = requireRecord(value, "The product update");
   rejectUnknownFields(record, PATCH_FIELDS, "The product update");
   const productId = readProductId(record.productId, "productId");
-  const patch: ProductMetadataPatch = { productId };
+  const variantId = readVariantId(record.variantId, "variantId");
+  const patch: ProductMetadataPatch = { productId, variantId };
 
   if (record.material !== undefined) {
     patch.material = readNullableString(record.material, "material");
@@ -506,7 +674,7 @@ export function parseProductMetadataPatch(
         ? null
         : readColorName(record.wordsColor, "wordsColor");
   }
-  if (Object.keys(patch).length === 1) {
+  if (Object.keys(patch).length === 2) {
     invalid("The product update must include at least one editable field.");
   }
 

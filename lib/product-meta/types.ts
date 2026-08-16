@@ -1,9 +1,16 @@
-export interface ProductMetadata {
+export interface ProductVariantMetadata {
   productId: string;
-  productName: string;
-  productStatus: string | null;
-  productType: string | null;
-  productImageUrl: string | null;
+  variantId: string;
+  /** Faire's original variant name. `isDefault` controls the display label. */
+  variantName: string;
+  /** Stable source order from the latest Faire catalog response. */
+  position: number;
+  /** True for a synthetic variant or the sole active Faire variant. */
+  isDefault: boolean;
+  /** True when a previously known variant is no longer returned by Faire. */
+  isArchived: boolean;
+  /** True until a newly discovered, blank variant is explicitly configured. */
+  needsMetadata: boolean;
   material: string | null;
   subtype: string | null;
   hasStand: boolean;
@@ -16,6 +23,15 @@ export interface ProductMetadata {
   maxBacking: number | null;
   maxWords: number | null;
   updatedAt: string;
+}
+
+export interface ProductMetadata {
+  productId: string;
+  productName: string;
+  productStatus: string | null;
+  productType: string | null;
+  productImageUrl: string | null;
+  variants: ProductVariantMetadata[];
 }
 
 export interface ProductColorOption {
@@ -36,7 +52,7 @@ export interface ProductPropertyConfig {
 }
 
 export interface ProductMetadataExport {
-  schemaVersion: 1 | 2 | 3;
+  schemaVersion: 4;
   exportedAt: string;
   products: ProductMetadata[];
   configs: ProductPropertyConfig[];
@@ -44,7 +60,7 @@ export interface ProductMetadataExport {
 }
 
 export type EditableProductMetadata = Pick<
-  ProductMetadata,
+  ProductVariantMetadata,
   | "material"
   | "subtype"
   | "hasStand"
@@ -57,6 +73,7 @@ export type EditableProductMetadata = Pick<
 
 export type ProductMetadataPatch = Partial<EditableProductMetadata> & {
   productId: string;
+  variantId: string;
 };
 
 export interface ProductMetadataListResponse {
@@ -65,7 +82,7 @@ export interface ProductMetadataListResponse {
 }
 
 export interface ProductMetadataPatchResponse {
-  product: ProductMetadata;
+  variant: ProductVariantMetadata;
 }
 
 export interface ProductMetadataImportResponse {

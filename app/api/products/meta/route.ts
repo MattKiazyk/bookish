@@ -1,6 +1,5 @@
 import {
   faireCatalogErrorResponse,
-  findFaireProductSource,
   loadCurrentFaireProductCatalog,
 } from "@/lib/product-meta/catalog";
 import {
@@ -47,31 +46,34 @@ export async function PATCH(request: Request): Promise<Response> {
     const catalog = await loadCurrentFaireProductCatalog(request, {
       requiredProductId: patch.productId,
     });
-    const faireProduct = findFaireProductSource(catalog, patch.productId);
-    const { updateProductMetadata } = await import("@/lib/product-meta/store");
-    const storedProduct = await updateProductMetadata(patch);
-
-    if (!storedProduct || !faireProduct) {
+    const catalogVariant = catalog.products
+      .find((product) => product.productId === patch.productId)
+      ?.variants.find((variant) => variant.variantId === patch.variantId);
+    if (!catalogVariant) {
       return Response.json(
         {
-          error: "That product is not in the current Faire catalog.",
-          code: "PRODUCT_METADATA_NOT_FOUND",
+          error: "That variant is not in the Faire product catalog.",
+          code: "PRODUCT_VARIANT_METADATA_NOT_FOUND",
         },
         { status: 404, headers: PRODUCT_META_NO_STORE_HEADERS },
       );
     }
 
-    const product = {
-      ...storedProduct,
-      productId: faireProduct.productId,
-      productName: faireProduct.productName,
-      productStatus: faireProduct.productStatus,
-      productType: faireProduct.productType,
-      productImageUrl: faireProduct.productImageUrl,
-    };
+    const { updateProductMetadata } = await import("@/lib/product-meta/store");
+    const variant = await updateProductMetadata(patch);
+
+    if (!variant) {
+      return Response.json(
+        {
+          error: "That variant is not in the Faire product catalog.",
+          code: "PRODUCT_VARIANT_METADATA_NOT_FOUND",
+        },
+        { status: 404, headers: PRODUCT_META_NO_STORE_HEADERS },
+      );
+    }
 
     return Response.json(
-      { product },
+      { variant },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );
   } catch (error) {

@@ -19,7 +19,10 @@ import {
   type ManualOrderStatus,
 } from "@/lib/manual-orders/types";
 import { isValidManualOrderDate } from "@/lib/manual-orders/validation";
-import type { ProductMetadata } from "@/lib/product-meta/types";
+import type {
+  ProductMetadata,
+  ProductVariantMetadata,
+} from "@/lib/product-meta/types";
 import { ManualOrderAccessRequired } from "./ManualOrderAccessRequired";
 
 interface CreateManualOrderEditorProps {
@@ -43,7 +46,10 @@ export type ManualOrderEditorProps =
 interface EditableOrderLine {
   key: string;
   productId: string;
+  variantId: string;
   productName: string;
+  variantName: string;
+  variantIsArchived: boolean;
   productType: string | null;
   productImageUrl: string | null;
   quantity: string;
@@ -72,11 +78,15 @@ function productMatchesSearch(product: ProductMetadata, query: string): boolean 
     product.productName,
     product.productId,
     product.productType,
-    product.subtype,
-    product.material,
-    product.standColor,
-    product.backingColor,
-    product.wordsColor,
+    ...product.variants.flatMap((variant) => [
+      variant.variantName,
+      variant.variantId,
+      variant.subtype,
+      variant.material,
+      variant.standColor,
+      variant.backingColor,
+      variant.wordsColor,
+    ]),
   ]
     .filter(Boolean)
     .join(" ")
@@ -84,19 +94,39 @@ function productMatchesSearch(product: ProductMetadata, query: string): boolean 
     .includes(query);
 }
 
-function initialLines(order: ManualOrder | null): EditableOrderLine[] {
+function initialLines(
+  order: ManualOrder | null,
+  products: readonly ProductMetadata[],
+): EditableOrderLine[] {
   if (!order) return [];
+
+  const productsById = new Map(
+    products.map((product) => [product.productId, product]),
+  );
 
   return [...order.items]
     .sort((left, right) => left.position - right.position)
-    .map((item) => ({
-      key: `stored-${item.id}`,
-      productId: item.productId,
-      productName: item.productName,
-      productType: item.productType,
-      productImageUrl: item.productImageUrl,
-      quantity: String(item.quantity),
-    }));
+    .map((item) => {
+      const currentVariant = productsById
+        .get(item.productId)
+        ?.variants.find((variant) => variant.variantId === item.variantId);
+      return {
+        key: `stored-${item.id}`,
+        productId: item.productId,
+        variantId: item.variantId ?? "",
+        productName: item.productName,
+        variantName: currentVariant?.isDefault
+          ? "Default"
+          : currentVariant?.variantName ??
+            item.variantName ??
+            "Variant unavailable",
+        variantIsArchived:
+          currentVariant?.isArchived ?? item.variantIsArchived,
+        productType: item.productType,
+        productImageUrl: item.productImageUrl,
+        quantity: String(item.quantity),
+      };
+    });
 }
 
 async function readResponsePayload(
@@ -135,7 +165,7 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
     initialOrder?.status ?? "DRAFT",
   );
   const [lines, setLines] = useState<EditableOrderLine[]>(() =>
-    initialLines(initialOrder),
+    initialLines(initialOrder, props.products),
   );
   const [productSearch, setProductSearch] = useState("");
   const [productNotice, setProductNotice] = useState<string | null>(null);
@@ -184,21 +214,27 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
     window.requestAnimationFrame(() => deleteOrderButtonRef.current?.focus());
   }
 
-  function addProduct(product: ProductMetadata) {
+  function addVariant(
+    product: ProductMetadata,
+    variant: ProductVariantMetadata,
+  ) {
     nextLineKey.current += 1;
     setLines((current) => [
       ...current,
       {
-        key: `new-${nextLineKey.current}-${product.productId}`,
+        key: `new-${nextLineKey.current}-${product.productId}-${variant.variantId}`,
         productId: product.productId,
+        variantId: variant.variantId,
         productName: product.productName,
+        variantName: variant.isDefault ? "Default" : variant.variantName,
+        variantIsArchived: false,
         productType: product.productType,
         productImageUrl: product.productImageUrl,
         quantity: "1",
       },
     ]);
     setProductNotice(
-      `${product.productName} was added as a new line. Duplicate products stay separate.`,
+      `${product.productName} · ${variant.isDefault ? "Default" : variant.variantName} was added as a new line. Duplicate variants stay separate.`,
     );
     setError(null);
   }
@@ -211,7 +247,9 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
 
   function removeLine(line: EditableOrderLine) {
     setLines((current) => current.filter((item) => item.key !== line.key));
-    setProductNotice(`${line.productName} was removed from the order.`);
+    setProductNotice(
+      `${line.productName} · ${line.variantName} was removed from the order.`,
+    );
     setError(null);
   }
 
@@ -234,6 +272,14 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
       return null;
     }
 
+    const lineWithoutVariant = lines.find((line) => !line.variantId);
+    if (lineWithoutVariant) {
+      setError(
+        `Choose an available variant for ${lineWithoutVariant.productName} before saving.`,
+      );
+      return null;
+    }
+
     const invalidLine = lines.find((line) => {
       if (!POSITIVE_INTEGER_PATTERN.test(line.quantity)) return true;
       const quantity = Number(line.quantity);
@@ -241,7 +287,7 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
     });
     if (invalidLine) {
       setError(
-        `Enter a positive whole-number quantity for ${invalidLine.productName}.`,
+        `Enter a positive whole-number quantity for ${invalidLine.productName} · ${invalidLine.variantName}.`,
       );
       return null;
     }
@@ -253,6 +299,7 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
       status: nextStatus,
       items: lines.map((line) => ({
         productId: line.productId,
+        variantId: line.variantId,
         quantity: Number(line.quantity),
       })),
     };
@@ -514,8 +561,8 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
             <div>
               <h2 id="manual-order-products-heading">Add products</h2>
               <p>
-                Search the current published catalog. Every selection creates a
-                separate order line.
+                Search the current published catalog, then choose the exact
+                variant. Every selection creates a separate order line.
               </p>
             </div>
           </div>
@@ -533,7 +580,7 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
                   setProductSearch(event.target.value);
                   setProductNotice(null);
                 }}
-                placeholder="Product name, type, material, color or ID"
+                placeholder="Product, variant, material, color or ID"
                 type="search"
                 value={productSearch}
               />
@@ -571,53 +618,80 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
                 aria-label="Published product search results"
                 className="manual-order-product-results"
               >
-                {filteredProducts.map((product) => (
-                  <li
-                    className="manual-order-product-result"
-                    key={product.productId}
-                  >
-                    <div className="manual-order-product-result-main">
-                      {product.productImageUrl ? (
-                        <Image
-                          alt=""
-                          className="manual-order-product-image"
-                          height={56}
-                          sizes="56px"
-                          src={product.productImageUrl}
-                          width={56}
-                        />
-                      ) : (
-                        <span
-                          aria-hidden="true"
-                          className="manual-order-product-fallback"
+                {filteredProducts.map((product) => {
+                  const activeVariants = product.variants.filter(
+                    (variant) => !variant.isArchived,
+                  );
+
+                  return (
+                    <li
+                      className="manual-order-product-result"
+                      key={product.productId}
+                    >
+                      <div className="manual-order-product-result-main">
+                        {product.productImageUrl ? (
+                          <Image
+                            alt=""
+                            className="manual-order-product-image"
+                            height={56}
+                            sizes="56px"
+                            src={product.productImageUrl}
+                            width={56}
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className="manual-order-product-fallback"
+                          >
+                            {product.productName
+                              .charAt(0)
+                              .toLocaleUpperCase("en-US") || "P"}
+                          </span>
+                        )}
+                        <span className="manual-order-product-copy">
+                          <strong>{product.productName}</strong>
+                          <span>{product.productType || "Published product"}</span>
+                          <code>{product.productId}</code>
+                        </span>
+                      </div>
+                      {activeVariants.length > 0 ? (
+                        <div
+                          className="manual-order-variant-actions"
+                          aria-label={`Variants for ${product.productName}`}
                         >
-                          {product.productName
-                            .charAt(0)
-                            .toLocaleUpperCase("en-US") || "P"}
+                          {activeVariants.map((variant) => {
+                            const variantName = variant.isDefault
+                              ? "Default"
+                              : variant.variantName;
+                            return (
+                              <button
+                                aria-label={`Add ${product.productName}, ${variantName}, as a new order line`}
+                                className="manual-order-add-product-button"
+                                disabled={isPending}
+                                key={variant.variantId}
+                                onClick={() => addVariant(product, variant)}
+                                type="button"
+                              >
+                                <span aria-hidden="true">＋</span>
+                                <span className="manual-order-add-variant-copy">
+                                  <strong>{variantName}</strong>
+                                  <code>{variant.variantId}</code>
+                                  {variant.needsMetadata ? (
+                                    <small>Needs production metadata</small>
+                                  ) : null}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span className="manual-order-no-variants">
+                          No available variants
                         </span>
                       )}
-                      <span className="manual-order-product-copy">
-                        <strong>{product.productName}</strong>
-                        <span>
-                          {[product.productType, product.material, product.subtype]
-                            .filter(Boolean)
-                            .join(" · ") || "Published product"}
-                        </span>
-                        <code>{product.productId}</code>
-                      </span>
-                    </div>
-                    <button
-                      aria-label={`Add ${product.productName} as a new order line`}
-                      className="manual-order-add-product-button"
-                      disabled={isPending}
-                      onClick={() => addProduct(product)}
-                      type="button"
-                    >
-                      <span aria-hidden="true">＋</span>
-                      Add
-                    </button>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
           </div>
@@ -681,8 +755,13 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
                     )}
                     <div className="manual-order-line-copy">
                       <strong>{line.productName}</strong>
-                      <span>{line.productType || "Product"}</span>
-                      <code>{line.productId}</code>
+                      <span>
+                        {line.variantName}
+                        {line.variantIsArchived ? " · Archived variant" : ""}
+                      </span>
+                      <code>
+                        {line.productId} · {line.variantId}
+                      </code>
                     </div>
                     <label
                       className="manual-order-quantity-field"
@@ -704,7 +783,7 @@ export function ManualOrderEditor(props: ManualOrderEditorProps) {
                       />
                     </label>
                     <button
-                      aria-label={`Remove ${line.productName} from this order`}
+                      aria-label={`Remove ${line.productName}, ${line.variantName}, from this order`}
                       className="manual-order-remove-line-button"
                       disabled={isPending}
                       onClick={() => removeLine(line)}

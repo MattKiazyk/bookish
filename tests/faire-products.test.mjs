@@ -5,6 +5,7 @@ import { GET as loadProducts } from "../app/api/faire/products/route.ts";
 import { GET as startOauth } from "../app/api/faire/oauth/start/route.ts";
 import { GET as finishOauth } from "../app/api/faire/oauth/callback/route.ts";
 import { verifyFaireAuthorization } from "../lib/faire/client.ts";
+import { normalizeFaireProduct } from "../lib/faire/normalize.ts";
 
 async function request(path, init = {}) {
   const request = new Request(`http://localhost${path}`, init);
@@ -102,7 +103,7 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
                 },
                 { url: "https://cdn.faire.com/ignored-second-image.jpeg" },
               ],
-              variants: [{ id: "po_ignored" }],
+              variants: [{ id: "po_blue", name: "Blue" }],
             },
           ],
           next_cursor: "next product page",
@@ -138,6 +139,14 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
           productStatus: "PUBLISHED",
           productType: "Bookmark",
           productImageUrl: "https://cdn.faire.com/first-product.jpeg",
+          variants: [
+            {
+              variantId: "po_blue",
+              variantName: "Blue",
+              position: 0,
+              isDefault: true,
+            },
+          ],
         },
         {
           productId: "p_second",
@@ -145,6 +154,14 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
           productStatus: "NOT_FOR_SALE",
           productType: null,
           productImageUrl: null,
+          variants: [
+            {
+              variantId: "default:p_second",
+              variantName: "Default",
+              position: 0,
+              isDefault: true,
+            },
+          ],
         },
       ]);
       assert.equal(body.pageCount, 2);
@@ -167,6 +184,55 @@ test("loads and normalizes all Faire product cursor pages with an API token", as
       globalThis.fetch = originalFetch;
     }
   });
+});
+
+test("normalizes zero, one, and multiple Faire variants without replacing real IDs", () => {
+  const noVariants = normalizeFaireProduct({ id: "p_none", name: "None" });
+  assert.deepEqual(noVariants?.variants, [
+    {
+      variantId: "default:p_none",
+      variantName: "Default",
+      position: 0,
+      isDefault: true,
+    },
+  ]);
+
+  const oneVariant = normalizeFaireProduct({
+    id: "p_one",
+    name: "One",
+    variants: [{ id: "po_real", name: "Faire's real name" }],
+  });
+  assert.deepEqual(oneVariant?.variants, [
+    {
+      variantId: "po_real",
+      variantName: "Faire's real name",
+      position: 0,
+      isDefault: true,
+    },
+  ]);
+
+  const multipleVariants = normalizeFaireProduct({
+    id: "p_many",
+    name: "Many",
+    variants: [
+      { id: "po_red", name: "Red" },
+      { id: "po_green", options: [{ name: "Color", value: "Green" }] },
+    ],
+  });
+  assert.deepEqual(multipleVariants?.variants, [
+    {
+      variantId: "po_red",
+      variantName: "Red",
+      position: 0,
+      isDefault: false,
+    },
+    {
+      variantId: "po_green",
+      variantName: "Green",
+      position: 1,
+      isDefault: false,
+    },
+  ]);
 });
 
 test("verifies Faire authorization with one product request", async () => {

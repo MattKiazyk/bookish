@@ -1,4 +1,4 @@
-import { asc, count, eq, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 
 import seedPayload from "@/data/product-metadata.seed.json";
 import { getDb } from "@/db";
@@ -6,6 +6,7 @@ import {
   productColorOption as productColorOptionTable,
   productMetadata as productMetadataTable,
   productPropertyConfig as productPropertyConfigTable,
+  productVariantMetadata as productVariantMetadataTable,
 } from "@/db/schema";
 import type { FaireProductSource } from "@/lib/faire/types";
 
@@ -21,10 +22,12 @@ import type {
   ProductMetadataPatch,
   ProductPropertyConfig,
   ProductPropertyConfigPatch,
+  ProductVariantMetadata,
 } from "./types";
 import {
-  parseProductMetadataExport,
+  parseLegacyProductMetadataSeed,
   ProductMetadataValidationError,
+  type LegacyProductMetadataSeedProduct,
 } from "./validation";
 
 const CREATE_PRODUCT_METADATA_TABLE_SQL = `
@@ -54,6 +57,37 @@ ALTER TABLE product_metadata
 const ADD_PRODUCT_IMAGE_COLUMN_SQL = `
 ALTER TABLE product_metadata
   ADD COLUMN IF NOT EXISTS product_image_url TEXT`;
+
+const CREATE_PRODUCT_VARIANT_METADATA_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS product_variant_metadata (
+  product_id TEXT NOT NULL,
+  variant_id TEXT NOT NULL,
+  variant_name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+  needs_metadata BOOLEAN NOT NULL DEFAULT TRUE,
+  material TEXT,
+  subtype TEXT,
+  has_stand BOOLEAN NOT NULL DEFAULT FALSE,
+  has_sticker BOOLEAN NOT NULL DEFAULT FALSE,
+  has_backing BOOLEAN NOT NULL DEFAULT FALSE,
+  stand_color TEXT,
+  backing_color TEXT,
+  words_color TEXT,
+  updated_at TEXT NOT NULL,
+  CONSTRAINT product_variant_metadata_product_variant_pk
+    PRIMARY KEY (product_id, variant_id),
+  CONSTRAINT product_variant_metadata_product_id_product_metadata_product_id_fk
+    FOREIGN KEY (product_id) REFERENCES product_metadata(product_id)
+    ON DELETE CASCADE,
+  CONSTRAINT product_variant_metadata_position_nonnegative
+    CHECK (position >= 0)
+)`;
+
+const CREATE_PRODUCT_VARIANT_METADATA_PRODUCT_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS product_variant_metadata_product_id_idx
+  ON product_variant_metadata (product_id)`;
 
 const CREATE_PRODUCT_PROPERTY_CONFIG_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS product_property_config (
@@ -86,6 +120,8 @@ const BATCH_SIZE = 50;
 
 type Database = ReturnType<typeof getDb>;
 type StoredProductMetadata = typeof productMetadataTable.$inferSelect;
+type StoredProductVariantMetadata =
+  typeof productVariantMetadataTable.$inferSelect;
 
 let initializationPromise: Promise<void> | null = null;
 
@@ -97,7 +133,7 @@ function chunks<T>(items: T[], size = BATCH_SIZE): T[][] {
   return result;
 }
 
-function toStoredProduct(product: ProductMetadata) {
+function toStoredLegacyProduct(product: LegacyProductMetadataSeedProduct) {
   return {
     productId: product.productId,
     productName: product.productName,
@@ -116,9 +152,11 @@ function toStoredProduct(product: ProductMetadata) {
   };
 }
 
-function fromStoredProduct(product: StoredProductMetadata): ProductMetadata {
+function fromStoredVariant(
+  variant: StoredProductVariantMetadata,
+): ProductVariantMetadata {
   return {
-    ...product,
+    ...variant,
     maxStand: null,
     maxBacking: null,
     maxWords: null,
@@ -146,19 +184,40 @@ function compareConfigs(
   );
 }
 
+function compareVariants(
+  left: ProductVariantMetadata,
+  right: ProductVariantMetadata,
+): number {
+  if (left.isArchived !== right.isArchived) {
+    return left.isArchived ? 1 : -1;
+  }
+
+  return (
+    left.position - right.position ||
+    left.variantName.localeCompare(right.variantName, "en-US", {
+      sensitivity: "base",
+    }) ||
+    left.variantId.localeCompare(right.variantId, "en-US")
+  );
+}
+
 async function initializeProductMetadataStore(): Promise<void> {
   const database = getDb();
   await database.execute(sql.raw(CREATE_PRODUCT_METADATA_TABLE_SQL));
   await database.execute(sql.raw(ADD_PRODUCT_COLOR_COLUMNS_SQL));
   await database.execute(sql.raw(ADD_PRODUCT_IMAGE_COLUMN_SQL));
+  await database.execute(sql.raw(CREATE_PRODUCT_VARIANT_METADATA_TABLE_SQL));
+  await database.execute(
+    sql.raw(CREATE_PRODUCT_VARIANT_METADATA_PRODUCT_INDEX_SQL),
+  );
   await database.execute(sql.raw(CREATE_PRODUCT_PROPERTY_CONFIG_TABLE_SQL));
   await database.execute(sql.raw(CREATE_PRODUCT_COLOR_OPTION_TABLE_SQL));
 
-  const seed = parseProductMetadataExport(seedPayload as unknown);
-  for (const batch of chunks(seed.products)) {
+  const seedProducts = parseLegacyProductMetadataSeed(seedPayload as unknown);
+  for (const batch of chunks(seedProducts)) {
     await database
       .insert(productMetadataTable)
-      .values(batch.map(toStoredProduct))
+      .values(batch.map(toStoredLegacyProduct))
       .onConflictDoNothing({ target: productMetadataTable.productId });
   }
 
@@ -198,7 +257,7 @@ function colorId(name: string): string {
 async function listProductColorsWithoutInitialization(
   database: Database,
 ): Promise<ProductColorOption[]> {
-  const colors = await database
+  return database
     .select({
       id: productColorOptionTable.id,
       name: productColorOptionTable.name,
@@ -206,7 +265,6 @@ async function listProductColorsWithoutInitialization(
     })
     .from(productColorOptionTable)
     .orderBy(asc(sql`lower(${productColorOptionTable.name})`));
-  return colors;
 }
 
 async function canonicalProductColors(
@@ -298,10 +356,36 @@ export async function addProductColor(name: string): Promise<ProductColorOption>
   return color;
 }
 
+function buildProducts(
+  storedProducts: StoredProductMetadata[],
+  storedVariants: StoredProductVariantMetadata[],
+  configs: ProductPropertyConfig[],
+): ProductMetadata[] {
+  const variantsByProductId = new Map<string, ProductVariantMetadata[]>();
+  for (const storedVariant of storedVariants) {
+    const variants = variantsByProductId.get(storedVariant.productId) ?? [];
+    variants.push(fromStoredVariant(storedVariant));
+    variantsByProductId.set(storedVariant.productId, variants);
+  }
+
+  return storedProducts.map((storedProduct) => ({
+    productId: storedProduct.productId,
+    productName: storedProduct.productName,
+    productStatus: storedProduct.productStatus,
+    productType: storedProduct.productType,
+    productImageUrl: storedProduct.productImageUrl,
+    variants: (variantsByProductId.get(storedProduct.productId) ?? [])
+      .map((variant) =>
+        applyProductPropertyConfig(variant, storedProduct.productType, configs),
+      )
+      .sort(compareVariants),
+  }));
+}
+
 export async function listProductMetadata(): Promise<ProductMetadata[]> {
   await ensureProductMetadataStore();
   const database = getDb();
-  const [products, configs] = await Promise.all([
+  const [products, variants, configs] = await Promise.all([
     database
       .select()
       .from(productMetadataTable)
@@ -309,12 +393,11 @@ export async function listProductMetadata(): Promise<ProductMetadata[]> {
         asc(sql`lower(${productMetadataTable.productName})`),
         asc(productMetadataTable.productId),
       ),
+    database.select().from(productVariantMetadataTable),
     listProductPropertyConfigsWithoutInitialization(database),
   ]);
 
-  return products.map((product) =>
-    applyProductPropertyConfig(fromStoredProduct(product), configs),
-  );
+  return buildProducts(products, variants, configs);
 }
 
 export async function getProductMetadata(
@@ -332,19 +415,40 @@ export async function getProductMetadata(
     return null;
   }
 
-  const configs = await listProductPropertyConfigsWithoutInitialization(database);
-  return applyProductPropertyConfig(fromStoredProduct(product), configs);
+  const [variants, configs] = await Promise.all([
+    database
+      .select()
+      .from(productVariantMetadataTable)
+      .where(eq(productVariantMetadataTable.productId, productId)),
+    listProductPropertyConfigsWithoutInitialization(database),
+  ]);
+  return buildProducts([product], variants, configs)[0] ?? null;
+}
+
+export async function getProductVariantMetadata(
+  productId: string,
+  variantId: string,
+): Promise<ProductVariantMetadata | null> {
+  const product = await getProductMetadata(productId);
+  return (
+    product?.variants.find((variant) => variant.variantId === variantId) ?? null
+  );
 }
 
 export async function updateProductMetadata(
   patch: ProductMetadataPatch,
-): Promise<ProductMetadata | null> {
+): Promise<ProductVariantMetadata | null> {
   await ensureProductMetadataStore();
   const database = getDb();
   const [existing] = await database
     .select()
-    .from(productMetadataTable)
-    .where(eq(productMetadataTable.productId, patch.productId))
+    .from(productVariantMetadataTable)
+    .where(
+      and(
+        eq(productVariantMetadataTable.productId, patch.productId),
+        eq(productVariantMetadataTable.variantId, patch.variantId),
+      ),
+    )
     .limit(1);
 
   if (!existing) {
@@ -357,24 +461,28 @@ export async function updateProductMetadata(
   );
 
   await database
-    .update(productMetadataTable)
+    .update(productVariantMetadataTable)
     .set({
       material: patch.material !== undefined ? patch.material : existing.material,
       subtype: patch.subtype !== undefined ? patch.subtype : existing.subtype,
       hasStand: patch.hasStand ?? existing.hasStand,
       hasSticker: patch.hasSticker ?? existing.hasSticker,
       hasBacking: patch.hasBacking ?? existing.hasBacking,
-      standColor:
-        standColor !== undefined ? standColor : existing.standColor,
+      standColor: standColor !== undefined ? standColor : existing.standColor,
       backingColor:
         backingColor !== undefined ? backingColor : existing.backingColor,
-      wordsColor:
-        wordsColor !== undefined ? wordsColor : existing.wordsColor,
+      wordsColor: wordsColor !== undefined ? wordsColor : existing.wordsColor,
+      needsMetadata: false,
       updatedAt: new Date().toISOString(),
     })
-    .where(eq(productMetadataTable.productId, patch.productId));
+    .where(
+      and(
+        eq(productVariantMetadataTable.productId, patch.productId),
+        eq(productVariantMetadataTable.variantId, patch.variantId),
+      ),
+    );
 
-  return getProductMetadata(patch.productId);
+  return getProductVariantMetadata(patch.productId, patch.variantId);
 }
 
 export async function getProductPropertyConfig(
@@ -417,86 +525,245 @@ export async function updateProductPropertyConfig(
   return config ?? null;
 }
 
-export async function importProductMetadata(
+function canonicalColorsByName(
+  colors: readonly Pick<ProductColorOption, "name">[],
+): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const color of colors) {
+    const normalizedName = normalizedColorName(color.name);
+    if (!result.has(normalizedName)) {
+      result.set(normalizedName, color.name);
+    }
+  }
+  return result;
+}
+
+export function canonicalizeImportedProductMetadataColors(
+  products: readonly ProductMetadata[],
+  colors: readonly Pick<ProductColorOption, "name">[],
+): ProductMetadata[] {
+  const canonicalByName = canonicalColorsByName(colors);
+  const canonical = (value: string | null): string | null => {
+    if (value === null) return null;
+    const canonicalValue = canonicalByName.get(normalizedColorName(value));
+    if (!canonicalValue) {
+      throw new ProductMetadataValidationError(
+        "INVALID_PRODUCT_METADATA",
+        `${value} is not in the configured color list. Add it in Config first.`,
+      );
+    }
+    return canonicalValue;
+  };
+
+  return products.map((product) => ({
+    ...product,
+    variants: product.variants.map((variant) => ({
+      ...variant,
+      standColor: canonical(variant.standColor),
+      backingColor: canonical(variant.backingColor),
+      wordsColor: canonical(variant.wordsColor),
+    })),
+  }));
+}
+
+/**
+ * Imports every portable metadata section in one transaction. All parent and
+ * color references are validated before the first write; source fields update
+ * only when inserting a restored archived variant, never on conflicts.
+ */
+export async function importProductMetadataExport(
   products: ProductMetadata[],
+  configs: ProductPropertyConfig[],
+  colors: ProductColorOption[],
 ): Promise<number> {
   await ensureProductMetadataStore();
   const database = getDb();
 
-  const requestedColors = products.flatMap((product) => [
-    product.standColor,
-    product.backingColor,
-    product.wordsColor,
-  ]);
-  await canonicalProductColors(database, requestedColors);
-
-  for (const batch of chunks(products)) {
-    await database
-      .insert(productMetadataTable)
-      .values(batch.map(toStoredProduct))
-      .onConflictDoUpdate({
-        target: productMetadataTable.productId,
-        set: {
-          material: sql`excluded.material`,
-          subtype: sql`excluded.subtype`,
-          hasStand: sql`excluded.has_stand`,
-          hasSticker: sql`excluded.has_sticker`,
-          hasBacking: sql`excluded.has_backing`,
-          standColor: sql`excluded.stand_color`,
-          backingColor: sql`excluded.backing_color`,
-          wordsColor: sql`excluded.words_color`,
-          updatedAt: sql`excluded.updated_at`,
-        },
-      });
-  }
-
-  const [result] = await database
-    .select({ total: count() })
-    .from(productMetadataTable);
-  return Number(result?.total ?? 0);
-}
-
-export async function importProductColors(
-  colors: ProductColorOption[],
-): Promise<void> {
-  await ensureProductMetadataStore();
-  for (const color of colors) {
-    const database = getDb();
-    const normalizedName = normalizedColorName(color.name);
-    const [existing] = await database
-      .select({ id: productColorOptionTable.id })
-      .from(productColorOptionTable)
-      .where(eq(productColorOptionTable.normalizedName, normalizedName))
-      .limit(1);
-    if (!existing) {
-      await addProductColor(color.name);
+  return database.transaction(async (transaction) => {
+    await transaction.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext('bookishbirdco_product_variant_sync'))`,
+    );
+    const productIds = [...new Set(products.map((product) => product.productId))];
+    const existingProductIds = new Set<string>();
+    for (const batch of chunks(productIds)) {
+      const rows = await transaction
+        .select({ productId: productMetadataTable.productId })
+        .from(productMetadataTable)
+        .where(inArray(productMetadataTable.productId, batch))
+        .for("share");
+      for (const row of rows) existingProductIds.add(row.productId);
     }
-  }
+    const missingProductId = productIds.find(
+      (productId) => !existingProductIds.has(productId),
+    );
+    if (missingProductId) {
+      throw new ProductMetadataValidationError(
+        "INVALID_PRODUCT_METADATA",
+        `${missingProductId} is not in the current Faire product catalog.`,
+      );
+    }
+
+    const existingColors = await transaction
+      .select({
+        id: productColorOptionTable.id,
+        name: productColorOptionTable.name,
+        normalizedName: productColorOptionTable.normalizedName,
+        createdAt: productColorOptionTable.createdAt,
+      })
+      .from(productColorOptionTable);
+    const prevalidatedColors = [...existingColors, ...colors];
+    canonicalizeImportedProductMetadataColors(products, prevalidatedColors);
+
+    const knownColorNames = new Set(
+      existingColors.map((color) => color.normalizedName),
+    );
+    const usedColorIds = new Set(existingColors.map((color) => color.id));
+    const colorsToInsert = colors.flatMap((color) => {
+      const normalizedName = normalizedColorName(color.name);
+      if (knownColorNames.has(normalizedName)) return [];
+
+      let id = color.id;
+      while (usedColorIds.has(id)) {
+        id = `${color.id}-${crypto.randomUUID().slice(0, 8)}`;
+      }
+      knownColorNames.add(normalizedName);
+      usedColorIds.add(id);
+      return [{ ...color, id, normalizedName }];
+    });
+    for (const batch of chunks(colorsToInsert)) {
+      await transaction
+        .insert(productColorOptionTable)
+        .values(batch)
+        .onConflictDoNothing({
+          target: productColorOptionTable.normalizedName,
+        });
+    }
+
+    // Re-read after conflict handling so concurrent imports use the database's
+    // canonical casing rather than whichever request happened to lose.
+    const persistedColors = await transaction
+      .select({ name: productColorOptionTable.name })
+      .from(productColorOptionTable);
+    const canonicalProducts = canonicalizeImportedProductMetadataColors(
+      products,
+      persistedColors,
+    );
+    const variants = canonicalProducts.flatMap((product) => product.variants);
+    for (const batch of chunks(variants)) {
+      await transaction
+        .insert(productVariantMetadataTable)
+        .values(
+          batch.map((variant) => ({
+            productId: variant.productId,
+            variantId: variant.variantId,
+            variantName: variant.variantName,
+            position: variant.position,
+            isDefault: variant.isDefault,
+            isArchived: variant.isArchived,
+            needsMetadata: variant.needsMetadata,
+            material: variant.material,
+            subtype: variant.subtype,
+            hasStand: variant.hasStand,
+            hasSticker: variant.hasSticker,
+            hasBacking: variant.hasBacking,
+            standColor: variant.standColor,
+            backingColor: variant.backingColor,
+            wordsColor: variant.wordsColor,
+            updatedAt: variant.updatedAt,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: [
+            productVariantMetadataTable.productId,
+            productVariantMetadataTable.variantId,
+          ],
+          set: {
+            needsMetadata: sql`excluded.needs_metadata`,
+            material: sql`excluded.material`,
+            subtype: sql`excluded.subtype`,
+            hasStand: sql`excluded.has_stand`,
+            hasSticker: sql`excluded.has_sticker`,
+            hasBacking: sql`excluded.has_backing`,
+            standColor: sql`excluded.stand_color`,
+            backingColor: sql`excluded.backing_color`,
+            wordsColor: sql`excluded.words_color`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
+    }
+
+    for (const batch of chunks(configs)) {
+      await transaction
+        .insert(productPropertyConfigTable)
+        .values(batch)
+        .onConflictDoUpdate({
+          target: productPropertyConfigTable.id,
+          set: {
+            productType: sql`excluded.product_type`,
+            subtype: sql`excluded.subtype`,
+            material: sql`excluded.material`,
+            maxStand: sql`excluded.max_stand`,
+            maxBacking: sql`excluded.max_backing`,
+            maxWords: sql`excluded.max_words`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
+    }
+
+    const [result] = await transaction
+      .select({ total: count() })
+      .from(productVariantMetadataTable);
+    return Number(result?.total ?? 0);
+  });
 }
 
-export async function importProductPropertyConfigs(
-  configs: ProductPropertyConfig[],
-): Promise<void> {
-  await ensureProductMetadataStore();
-  const database = getDb();
+function legacyVariantValues(
+  product: StoredProductMetadata,
+  sourceVariant: FaireProductSource["variants"][number],
+) {
+  return {
+    productId: product.productId,
+    variantId: sourceVariant.variantId,
+    variantName: sourceVariant.variantName,
+    position: sourceVariant.position,
+    isDefault: sourceVariant.isDefault,
+    isArchived: false,
+    needsMetadata: false,
+    material: product.material,
+    subtype: product.subtype,
+    hasStand: product.hasStand,
+    hasSticker: product.hasSticker,
+    hasBacking: product.hasBacking,
+    standColor: product.standColor,
+    backingColor: product.backingColor,
+    wordsColor: product.wordsColor,
+    updatedAt: product.updatedAt,
+  };
+}
 
-  for (const batch of chunks(configs)) {
-    await database
-      .insert(productPropertyConfigTable)
-      .values(batch)
-      .onConflictDoUpdate({
-        target: productPropertyConfigTable.id,
-        set: {
-          productType: sql`excluded.product_type`,
-          subtype: sql`excluded.subtype`,
-          material: sql`excluded.material`,
-          maxStand: sql`excluded.max_stand`,
-          maxBacking: sql`excluded.max_backing`,
-          maxWords: sql`excluded.max_words`,
-          updatedAt: sql`excluded.updated_at`,
-        },
-      });
-  }
+function blankVariantValues(
+  productId: string,
+  sourceVariant: FaireProductSource["variants"][number],
+  syncedAt: string,
+) {
+  return {
+    productId,
+    variantId: sourceVariant.variantId,
+    variantName: sourceVariant.variantName,
+    position: sourceVariant.position,
+    isDefault: sourceVariant.isDefault,
+    isArchived: false,
+    needsMetadata: true,
+    material: null,
+    subtype: null,
+    hasStand: false,
+    hasSticker: false,
+    hasBacking: false,
+    standColor: null,
+    backingColor: null,
+    wordsColor: null,
+    updatedAt: syncedAt,
+  };
 }
 
 export async function syncFaireProductSources(
@@ -509,43 +776,123 @@ export async function syncFaireProductSources(
   await ensureProductMetadataStore();
   const database = getDb();
   const syncedAt = new Date().toISOString();
+  const productIds = products.map((product) => product.productId);
+  await database.transaction(async (transaction) => {
+    await transaction.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext('bookishbirdco_product_variant_sync'))`,
+    );
+    const existingProducts: StoredProductMetadata[] = [];
+    const existingVariants: StoredProductVariantMetadata[] = [];
 
-  for (const batch of chunks(products)) {
-    await database
-      .insert(productMetadataTable)
-      .values(
-        batch.map((product) => ({
-          productId: product.productId,
-          productName: product.productName,
-          productStatus: product.productStatus,
-          productType: product.productType,
-          productImageUrl: product.productImageUrl,
-          material: null,
-          subtype: null,
-          hasStand: false,
-          hasSticker: false,
-          hasBacking: false,
-          standColor: null,
-          backingColor: null,
-          wordsColor: null,
-          updatedAt: syncedAt,
-        })),
-      )
-      .onConflictDoUpdate({
-        target: productMetadataTable.productId,
-        set: {
-          productName: sql`excluded.product_name`,
-          productStatus: sql`excluded.product_status`,
-          productType: sql`excluded.product_type`,
-          productImageUrl: sql`excluded.product_image_url`,
-        },
-      });
-  }
+    // Lock existing parent rows so concurrent syncs cannot make conflicting
+    // first-sync copy decisions for the same product.
+    for (const batch of chunks(productIds)) {
+      const batchProducts = await transaction
+        .select()
+        .from(productMetadataTable)
+        .where(inArray(productMetadataTable.productId, batch))
+        .for("update");
+      const batchVariants = await transaction
+        .select()
+        .from(productVariantMetadataTable)
+        .where(inArray(productVariantMetadataTable.productId, batch));
+      existingProducts.push(...batchProducts);
+      existingVariants.push(...batchVariants);
+    }
+
+    const existingProductsById = new Map(
+      existingProducts.map((product) => [product.productId, product]),
+    );
+    const existingVariantCountByProductId = new Map<string, number>();
+    for (const variant of existingVariants) {
+      existingVariantCountByProductId.set(
+        variant.productId,
+        (existingVariantCountByProductId.get(variant.productId) ?? 0) + 1,
+      );
+    }
+
+    for (const batch of chunks(products)) {
+      await transaction
+        .insert(productMetadataTable)
+        .values(
+          batch.map((product) => ({
+            productId: product.productId,
+            productName: product.productName,
+            productStatus: product.productStatus,
+            productType: product.productType,
+            productImageUrl: product.productImageUrl,
+            material: null,
+            subtype: null,
+            hasStand: false,
+            hasSticker: false,
+            hasBacking: false,
+            standColor: null,
+            backingColor: null,
+            wordsColor: null,
+            updatedAt: syncedAt,
+          })),
+        )
+        .onConflictDoUpdate({
+          target: productMetadataTable.productId,
+          set: {
+            productName: sql`excluded.product_name`,
+            productStatus: sql`excluded.product_status`,
+            productType: sql`excluded.product_type`,
+            productImageUrl: sql`excluded.product_image_url`,
+          },
+        });
+    }
+
+    for (const batch of chunks(productIds)) {
+      await transaction
+        .update(productVariantMetadataTable)
+        .set({ isArchived: true, isDefault: false })
+        .where(inArray(productVariantMetadataTable.productId, batch));
+    }
+
+    const variantsToUpsert = products.flatMap((product) => {
+      const legacyProduct = existingProductsById.get(product.productId);
+      const shouldCopyLegacy =
+        Boolean(legacyProduct) &&
+        (existingVariantCountByProductId.get(product.productId) ?? 0) === 0;
+
+      return product.variants.map((sourceVariant) =>
+        shouldCopyLegacy && legacyProduct
+          ? legacyVariantValues(legacyProduct, sourceVariant)
+          : blankVariantValues(product.productId, sourceVariant, syncedAt),
+      );
+    });
+
+    for (const batch of chunks(variantsToUpsert)) {
+      await transaction
+        .insert(productVariantMetadataTable)
+        .values(batch)
+        .onConflictDoUpdate({
+          target: [
+            productVariantMetadataTable.productId,
+            productVariantMetadataTable.variantId,
+          ],
+          set: {
+            variantName: sql`excluded.variant_name`,
+            position: sql`excluded.position`,
+            isDefault: sql`excluded.is_default`,
+            isArchived: false,
+          },
+        });
+    }
+  });
 
   const storedProducts = await listProductMetadata();
-  return mergeFaireProductsWithLocalMetadata(
+  const mergedProducts = mergeFaireProductsWithLocalMetadata(
     products,
     storedProducts,
     syncedAt,
   );
+
+  // The manual-order store dynamically imports this module, so keep the
+  // reverse dependency dynamic and run it only after variants exist.
+  const manualOrderStore = await import("@/lib/manual-orders/store");
+  await manualOrderStore.backfillManualOrderItemVariants();
+
+  return mergedProducts;
 }

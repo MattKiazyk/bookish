@@ -14,6 +14,7 @@ import {
   parseProductMetadataExport,
   ProductMetadataValidationError,
 } from "@/lib/product-meta/validation";
+import { selectImportableProductMetadata } from "@/lib/product-meta/merge";
 
 export async function POST(request: Request): Promise<Response> {
   if (!isAllowedMutationOrigin(request)) {
@@ -30,28 +31,34 @@ export async function POST(request: Request): Promise<Response> {
     const body = await readJsonRequest(request, MAX_IMPORT_BODY_BYTES);
     const payload = parseProductMetadataExport(body);
     const catalog = await loadCurrentFaireProductCatalog(request);
-    const currentProductIds = new Set(
-      catalog.feed.products.map((product) => product.productId),
+    const products = selectImportableProductMetadata(
+      payload.products,
+      catalog.feed.products,
     );
-    const products = payload.products.filter((product) =>
-      currentProductIds.has(product.productId),
+    const requestedVariants = payload.products.reduce(
+      (total, product) => total + product.variants.length,
+      0,
     );
-    const {
-      importProductColors,
-      importProductMetadata,
-      importProductPropertyConfigs,
-    } = await import("@/lib/product-meta/store");
-    await importProductColors(payload.colors);
-    await importProductMetadata(products);
-    await importProductPropertyConfigs(payload.configs);
+    const importedVariants = products.reduce(
+      (total, product) => total + product.variants.length,
+      0,
+    );
+    const { importProductMetadataExport } = await import(
+      "@/lib/product-meta/store"
+    );
+    const total = await importProductMetadataExport(
+      products,
+      payload.configs,
+      payload.colors,
+    );
 
     return Response.json(
       {
-        imported: products.length,
-        ignored: payload.products.length - products.length,
+        imported: importedVariants,
+        ignored: requestedVariants - importedVariants,
         configsImported: payload.configs.length,
         colorsImported: payload.colors.length,
-        total: catalog.products.length,
+        total,
       },
       { status: 200, headers: PRODUCT_META_NO_STORE_HEADERS },
     );

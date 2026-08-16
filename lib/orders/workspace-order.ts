@@ -30,9 +30,9 @@ function manualItemToWorkspaceItem(item: ManualOrderItem): WorkspaceOrderItem {
   return {
     id: `manual-item:${item.id}`,
     productId: item.productId,
-    variantId: null,
+    variantId: item.variantId,
     productName: item.productName,
-    variantName: null,
+    variantName: item.variantName,
     sku: null,
     quantity: item.quantity,
     state: null,

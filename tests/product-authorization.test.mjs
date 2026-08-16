@@ -66,10 +66,11 @@ test("product and config routes stop at Faire authorization before fetch or data
     try {
       const patchBody = {
         productId: "p_authorization_test",
+        variantId: "po_authorization_test",
         material: "wood",
       };
       const validBackup = {
-        schemaVersion: 3,
+        schemaVersion: 4,
         exportedAt: "2026-08-15T12:00:00.000Z",
         products: [],
         configs: [],

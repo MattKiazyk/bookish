@@ -14,7 +14,7 @@ export async function GET(request: Request): Promise<Response> {
     const exportedAt = new Date().toISOString();
     const configs = await listProductPropertyConfigs();
     const payload: ProductMetadataExport = {
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAt,
       products: catalog.products,
       configs,

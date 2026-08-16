@@ -2,37 +2,45 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+import { PATCH as patchConfig } from "../app/api/products/config/route.ts";
 import {
   applyProductPropertyConfig,
   SEEDED_PRODUCT_COLORS,
   SEEDED_PRODUCT_PROPERTY_CONFIGS,
 } from "../lib/product-meta/config.ts";
-import { mergeFaireProductsWithLocalMetadata } from "../lib/product-meta/merge.ts";
 import {
+  findProductVariant,
+  mergeFaireProductsWithLocalMetadata,
+  selectImportableProductMetadata,
+} from "../lib/product-meta/merge.ts";
+import { canonicalizeImportedProductMetadataColors } from "../lib/product-meta/store.ts";
+import {
+  parseLegacyProductMetadataSeed,
+  parseProductColorCreate,
   parseProductMetadataExport,
   parseProductMetadataPatch,
-  parseProductColorCreate,
   parseProductPropertyConfigPatch,
   ProductMetadataValidationError,
 } from "../lib/product-meta/validation.ts";
-import { PATCH as patchConfig } from "../app/api/products/config/route.ts";
-import {
-  orderIsPendingShipment,
-  summarizeOrderComponents,
-  summarizeOrdersComponents,
-} from "../lib/orders/component-summary.ts";
 
 const seed = JSON.parse(
-  await readFile(new URL("../data/product-metadata.seed.json", import.meta.url), "utf8"),
+  await readFile(
+    new URL("../data/product-metadata.seed.json", import.meta.url),
+    "utf8",
+  ),
 );
 
-function sampleProduct(overrides = {}) {
+const UPDATED_AT = "2026-08-15T03:20:24.431Z";
+
+function sampleVariant(overrides = {}) {
   return {
     productId: "p_test123",
-    productName: "Test product",
-    productStatus: "PUBLISHED",
-    productType: "Sign",
-    productImageUrl: null,
+    variantId: "po_test123",
+    variantName: "Blue",
+    position: 0,
+    isDefault: true,
+    isArchived: false,
+    needsMetadata: false,
     material: "acrylic",
     subtype: "street",
     hasStand: true,
@@ -44,16 +52,50 @@ function sampleProduct(overrides = {}) {
     maxStand: null,
     maxBacking: null,
     maxWords: null,
-    updatedAt: "2026-08-15T03:20:24.431Z",
+    updatedAt: UPDATED_AT,
     ...overrides,
   };
 }
 
-test("keeps the checked-in spreadsheet-derived seed", () => {
-  const parsed = parseProductMetadataExport(seed);
-  assert.equal(parsed.products.length, 195);
+function sampleProduct(overrides = {}) {
+  return {
+    productId: "p_test123",
+    productName: "Test product",
+    productStatus: "PUBLISHED",
+    productType: "Sign",
+    productImageUrl: null,
+    variants: [sampleVariant()],
+    ...overrides,
+  };
+}
 
-  const streetMatches = parsed.products.filter(
+function sourceVariant(overrides = {}) {
+  return {
+    variantId: "po_test123",
+    variantName: "Blue",
+    position: 0,
+    isDefault: true,
+    ...overrides,
+  };
+}
+
+function sourceProduct(overrides = {}) {
+  return {
+    productId: "p_test123",
+    productName: "Test product",
+    productStatus: "PUBLISHED",
+    productType: "Sign",
+    productImageUrl: null,
+    variants: [sourceVariant()],
+    ...overrides,
+  };
+}
+
+test("keeps the checked-in spreadsheet-derived legacy seed", () => {
+  const products = parseLegacyProductMetadataSeed(seed);
+  assert.equal(products.length, 195);
+
+  const streetMatches = products.filter(
     (product) =>
       product.productType?.toLowerCase() === "sign" &&
       product.productName.toLowerCase().includes("acrylic shelf sign w/ stand"),
@@ -62,34 +104,42 @@ test("keeps the checked-in spreadsheet-derived seed", () => {
   assert.ok(streetMatches.every((product) => product.subtype === "street"));
 });
 
-test("accepts version 1 backups and version 2 backups with Config rules", () => {
+test("accepts hierarchical version 4 portable metadata only", () => {
   const product = sampleProduct();
-  const versionOne = parseProductMetadataExport({
-    schemaVersion: 1,
-    exportedAt: product.updatedAt,
-    products: [{ ...product, subtype: undefined }],
-  });
-  assert.equal(versionOne.products[0].subtype, null);
-  assert.deepEqual(versionOne.configs, []);
-
-  const versionTwo = parseProductMetadataExport({
-    schemaVersion: 2,
-    exportedAt: product.updatedAt,
+  const parsed = parseProductMetadataExport({
+    schemaVersion: 4,
+    exportedAt: UPDATED_AT,
     products: [product],
     configs: SEEDED_PRODUCT_PROPERTY_CONFIGS,
+    colors: SEEDED_PRODUCT_COLORS,
   });
-  assert.equal(versionTwo.configs.length, 4);
+  assert.equal(parsed.schemaVersion, 4);
+  assert.equal(parsed.products[0].variants[0].variantId, "po_test123");
+  assert.equal(parsed.configs.length, 4);
+
+  assert.throws(
+    () =>
+      parseProductMetadataExport({
+        schemaVersion: 3,
+        exportedAt: UPDATED_AT,
+        products: [],
+        configs: [],
+        colors: [],
+      }),
+    /unsupported schema version/i,
+  );
 });
 
-test("rejects duplicate product IDs and unsupported backup versions", () => {
+test("rejects duplicate product and per-product variant IDs", () => {
   const product = sampleProduct();
   assert.throws(
     () =>
       parseProductMetadataExport({
-        schemaVersion: 2,
-        exportedAt: product.updatedAt,
+        schemaVersion: 4,
+        exportedAt: UPDATED_AT,
         products: [product, product],
         configs: [],
+        colors: [],
       }),
     ProductMetadataValidationError,
   );
@@ -97,18 +147,22 @@ test("rejects duplicate product IDs and unsupported backup versions", () => {
     () =>
       parseProductMetadataExport({
         schemaVersion: 4,
-        exportedAt: product.updatedAt,
-        products: [],
+        exportedAt: UPDATED_AT,
+        products: [
+          sampleProduct({ variants: [sampleVariant(), sampleVariant()] }),
+        ],
         configs: [],
+        colors: [],
       }),
-    /unsupported schema version/i,
+    /duplicate variant ID/i,
   );
 });
 
-test("only permits BookishBirdCo metadata fields in product edits", () => {
+test("requires a product and variant ID and permits only editable metadata", () => {
   assert.deepEqual(
     parseProductMetadataPatch({
       productId: "p_test123",
+      variantId: "po_test123",
       material: "wood",
       subtype: null,
       hasStand: false,
@@ -118,6 +172,7 @@ test("only permits BookishBirdCo metadata fields in product edits", () => {
     }),
     {
       productId: "p_test123",
+      variantId: "po_test123",
       material: "wood",
       subtype: null,
       hasStand: false,
@@ -131,18 +186,27 @@ test("only permits BookishBirdCo metadata fields in product edits", () => {
     () =>
       parseProductMetadataPatch({
         productId: "p_test123",
+        variantId: "po_test123",
         productName: "Not editable",
       }),
     /unsupported field: productName/i,
   );
   assert.throws(
     () =>
-      parseProductMetadataPatch({ productId: "p_test123", maxStand: 99 }),
+      parseProductMetadataPatch({
+        productId: "p_test123",
+        variantId: "po_test123",
+        maxStand: 99,
+      }),
     /unsupported field: maxStand/i,
+  );
+  assert.throws(
+    () => parseProductMetadataPatch({ productId: "p_test123", material: "wood" }),
+    /variantId must be a string/i,
   );
 });
 
-test("uses the current Faire feed for product membership and source fields", () => {
+test("uses current Faire source fields and keeps removed variants archived", () => {
   const fallbackUpdatedAt = "2026-08-15T12:00:00.000Z";
   const storedProducts = [
     sampleProduct({
@@ -151,17 +215,24 @@ test("uses the current Faire feed for product membership and source fields", () 
       productStatus: "STALE_STATUS",
       productType: "Stale type",
       productImageUrl: "https://cdn.faire.com/stale.jpeg",
-      material: "wood",
-      subtype: "street",
-      hasStand: true,
-      hasSticker: true,
-      hasBacking: true,
-      standColor: "White",
-      backingColor: "Red",
-      wordsColor: "White",
-      maxStand: 30,
-      maxBacking: 18,
-      maxWords: 20,
+      variants: [
+        sampleVariant({
+          productId: "p_matching",
+          variantId: "po_current",
+          variantName: "Stale blue name",
+          isDefault: false,
+          material: "wood",
+          standColor: "White",
+        }),
+        sampleVariant({
+          productId: "p_matching",
+          variantId: "po_removed",
+          variantName: "Old red",
+          position: 1,
+          isDefault: false,
+          wordsColor: "Red",
+        }),
+      ],
     }),
     sampleProduct({
       productId: "p_database_only",
@@ -169,20 +240,26 @@ test("uses the current Faire feed for product membership and source fields", () 
     }),
   ];
   const faireProducts = [
-    {
+    sourceProduct({
       productId: "p_matching",
       productName: "Current Faire name",
       productStatus: null,
       productType: null,
       productImageUrl: null,
-    },
-    {
-      productId: "p_faire_only",
-      productName: "New Faire product",
-      productStatus: "PUBLISHED",
-      productType: "Bookmark",
-      productImageUrl: "https://cdn.faire.com/new.jpeg",
-    },
+      variants: [
+        sourceVariant({
+          variantId: "po_current",
+          variantName: "Current blue name",
+          isDefault: false,
+        }),
+        sourceVariant({
+          variantId: "po_new",
+          variantName: "Green",
+          position: 1,
+          isDefault: false,
+        }),
+      ],
+    }),
   ];
 
   const merged = mergeFaireProductsWithLocalMetadata(
@@ -191,48 +268,23 @@ test("uses the current Faire feed for product membership and source fields", () 
     fallbackUpdatedAt,
   );
 
+  assert.deepEqual(merged.map((product) => product.productId), ["p_matching"]);
+  assert.equal(merged[0].productName, "Current Faire name");
   assert.deepEqual(
-    merged.map((product) => product.productId),
-    ["p_matching", "p_faire_only"],
+    merged[0].variants.map((variant) => [
+      variant.variantId,
+      variant.variantName,
+      variant.isArchived,
+      variant.needsMetadata,
+    ]),
+    [
+      ["po_current", "Current blue name", false, false],
+      ["po_new", "Green", false, true],
+      ["po_removed", "Old red", true, false],
+    ],
   );
-  assert.deepEqual(merged[0], {
-    productId: "p_matching",
-    productName: "Current Faire name",
-    productStatus: null,
-    productType: null,
-    productImageUrl: null,
-    material: "wood",
-    subtype: "street",
-    hasStand: true,
-    hasSticker: true,
-    hasBacking: true,
-    standColor: "White",
-    backingColor: "Red",
-    wordsColor: "White",
-    maxStand: 30,
-    maxBacking: 18,
-    maxWords: 20,
-    updatedAt: "2026-08-15T03:20:24.431Z",
-  });
-  assert.deepEqual(merged[1], {
-    productId: "p_faire_only",
-    productName: "New Faire product",
-    productStatus: "PUBLISHED",
-    productType: "Bookmark",
-    productImageUrl: "https://cdn.faire.com/new.jpeg",
-    material: null,
-    subtype: null,
-    hasStand: false,
-    hasSticker: false,
-    hasBacking: false,
-    standColor: null,
-    backingColor: null,
-    wordsColor: null,
-    maxStand: null,
-    maxBacking: null,
-    maxWords: null,
-    updatedAt: fallbackUpdatedAt,
-  });
+  assert.equal(merged[0].variants[0].material, "wood");
+  assert.equal(merged[0].variants[1].material, null);
 });
 
 test("returns no products when the current Faire feed is empty", () => {
@@ -246,14 +298,123 @@ test("returns no products when the current Faire feed is empty", () => {
   );
 });
 
-test("validates shared colors and version 3 portable data", () => {
+test("resolves exact archived variants and defaults only missing IDs", () => {
+  const active = sampleVariant({ isDefault: true });
+  const archived = sampleVariant({
+    variantId: "po_archived",
+    isDefault: false,
+    isArchived: true,
+  });
+  const product = sampleProduct({ variants: [active, archived] });
+  assert.equal(findProductVariant(product, "po_archived"), archived);
+  assert.equal(findProductVariant(product, "po_unknown"), null);
+  assert.equal(findProductVariant(product, null), active);
+});
+
+test("restores backup-only variants as archived and preserves current Faire source fields", () => {
+  const backup = sampleProduct({
+    variants: [
+      sampleVariant({
+        variantId: "po_current",
+        variantName: "Stale current name",
+        position: 9,
+        isDefault: false,
+        isArchived: true,
+      }),
+      sampleVariant({
+        variantId: "po_removed",
+        variantName: "Removed after export",
+        position: 1,
+        isDefault: true,
+        isArchived: false,
+      }),
+    ],
+  });
+  const selected = selectImportableProductMetadata(
+    [backup, sampleProduct({ productId: "p_not_current" })],
+    [
+      sourceProduct({
+        variants: [
+          sourceVariant({
+            variantId: "po_current",
+            variantName: "Current Faire name",
+            position: 0,
+            isDefault: true,
+          }),
+        ],
+      }),
+    ],
+  );
+
+  assert.equal(selected.length, 1);
+  assert.deepEqual(
+    selected[0].variants.map((variant) => ({
+      id: variant.variantId,
+      name: variant.variantName,
+      position: variant.position,
+      isDefault: variant.isDefault,
+      isArchived: variant.isArchived,
+    })),
+    [
+      {
+        id: "po_current",
+        name: "Current Faire name",
+        position: 0,
+        isDefault: true,
+        isArchived: false,
+      },
+      {
+        id: "po_removed",
+        name: "Removed after export",
+        position: 1,
+        isDefault: false,
+        isArchived: true,
+      },
+    ],
+  );
+});
+
+test("canonicalizes imported variant colors before persistence", () => {
+  const [canonical] = canonicalizeImportedProductMetadataColors(
+    [
+      sampleProduct({
+        variants: [
+          sampleVariant({
+            standColor: "white",
+            backingColor: "RED",
+            wordsColor: null,
+          }),
+        ],
+      }),
+    ],
+    SEEDED_PRODUCT_COLORS,
+  );
+  assert.equal(canonical.variants[0].standColor, "White");
+  assert.equal(canonical.variants[0].backingColor, "Red");
+  assert.throws(
+    () =>
+      canonicalizeImportedProductMetadataColors(
+        [
+          sampleProduct({
+            variants: [sampleVariant({ standColor: "Missing blue" })],
+          }),
+        ],
+        SEEDED_PRODUCT_COLORS,
+      ),
+    /not in the configured color list/i,
+  );
+});
+
+test("validates shared colors in version 4 variant metadata", () => {
   assert.deepEqual(parseProductColorCreate({ name: "  Blue  " }), {
     name: "Blue",
   });
-  const product = sampleProduct({ standColor: "White", wordsColor: "Red" });
+  const product = sampleProduct({
+    variants: [sampleVariant({ standColor: "White", wordsColor: "Red" })],
+  });
   const parsed = parseProductMetadataExport({
-    schemaVersion: 3,
-    exportedAt: product.updatedAt,
+    schemaVersion: 4,
+    exportedAt: UPDATED_AT,
     products: [product],
     configs: SEEDED_PRODUCT_PROPERTY_CONFIGS,
     colors: SEEDED_PRODUCT_COLORS,
@@ -262,104 +423,14 @@ test("validates shared colors and version 3 portable data", () => {
     parsed.colors.map((color) => color.name),
     ["White", "Red"],
   );
-  assert.equal(parsed.products[0].standColor, "White");
-  assert.equal(parsed.products[0].wordsColor, "Red");
+  assert.equal(parsed.products[0].variants[0].standColor, "White");
+  assert.equal(parsed.products[0].variants[0].wordsColor, "Red");
 });
 
-test("groups order component quantities by configured color", () => {
-  const metadata = new Map([
-    [
-      "p_one",
-      sampleProduct({
-        productId: "p_one",
-        standColor: "White",
-        backingColor: "Red",
-        wordsColor: "White",
-      }),
-    ],
-    [
-      "p_two",
-      sampleProduct({
-        productId: "p_two",
-        standColor: "white",
-        backingColor: null,
-        wordsColor: "Red",
-      }),
-    ],
-    [
-      "p_three",
-      sampleProduct({
-        productId: "p_three",
-        productName: "Words missing color",
-        hasStand: false,
-        hasBacking: false,
-        maxWords: 5,
-        wordsColor: null,
-      }),
-    ],
-  ]);
-  const summary = summarizeOrderComponents(
-    {
-      items: [
-        { productId: "p_one", quantity: 2 },
-        { productId: "p_two", quantity: 3 },
-        { productId: "p_three", quantity: 2 },
-        { productId: "p_three", quantity: 1 },
-        { productId: null, quantity: 99 },
-      ],
-    },
-    metadata,
-  );
-  assert.deepEqual(summary.stand, [{ color: "White", quantity: 5 }]);
-  assert.deepEqual(summary.backing, [{ color: "Red", quantity: 2 }]);
-  assert.deepEqual(summary.words, [
-    { color: "Red", quantity: 3 },
-    { color: "White", quantity: 2 },
-  ]);
-  assert.deepEqual(summary.missing.stand, []);
-  assert.deepEqual(summary.missing.backing, [
-    { productId: "p_two", productName: "Test product", quantity: 3 },
-  ]);
-  assert.deepEqual(summary.missing.words, [
-    {
-      productId: "p_three",
-      productName: "Words missing color",
-      quantity: 3,
-    },
-  ]);
-
-  const combined = summarizeOrdersComponents(
-    [
-      { items: [{ productId: "p_one", quantity: 2 }] },
-      {
-        items: [
-          { productId: "p_two", quantity: 3 },
-          { productId: "p_two", quantity: 1 },
-        ],
-      },
-    ],
-    metadata,
-  );
-  assert.deepEqual(combined.stand, [{ color: "White", quantity: 6 }]);
-  assert.deepEqual(combined.missing.backing, [
-    { productId: "p_two", productName: "Test product", quantity: 4 },
-  ]);
-});
-
-test("keeps only orders still pending shipment in the global summary", () => {
-  assert.equal(orderIsPendingShipment({ state: "NEW" }), true);
-  assert.equal(orderIsPendingShipment({ state: "PROCESSING" }), true);
-  assert.equal(orderIsPendingShipment({ state: "BACKORDERED" }), true);
-  assert.equal(orderIsPendingShipment({ state: "PRE_TRANSIT" }), false);
-  assert.equal(orderIsPendingShipment({ state: "IN_TRANSIT" }), false);
-  assert.equal(orderIsPendingShipment({ state: "DELIVERED" }), false);
-  assert.equal(orderIsPendingShipment({ state: "CANCELED" }), false);
-});
-
-test("derives nullable limits with subtype precedence", () => {
-  const product = sampleProduct();
+test("derives nullable limits for each variant with subtype precedence", () => {
   const resolved = applyProductPropertyConfig(
-    product,
+    sampleVariant(),
+    "Sign",
     SEEDED_PRODUCT_PROPERTY_CONFIGS,
   );
   assert.equal(resolved.maxStand, 30);
@@ -395,13 +466,21 @@ test("rejects cross-origin Config changes before database access", async () => {
   assert.equal((await response.json()).code, "INVALID_PROPERTY_CONFIG_ORIGIN");
 });
 
-test("uses Postgres schema and contains no Cloudflare runtime imports", async () => {
+test("uses an indexed Postgres variant table and no Cloudflare runtime", async () => {
   const [schemaSource, databaseSource, storeSource] = await Promise.all([
     readFile(new URL("../db/schema.ts", import.meta.url), "utf8"),
     readFile(new URL("../db/index.ts", import.meta.url), "utf8"),
     readFile(new URL("../lib/product-meta/store.ts", import.meta.url), "utf8"),
   ]);
+  assert.match(schemaSource, /product_variant_metadata/);
+  assert.match(schemaSource, /product_variant_metadata_product_id_idx/);
+  assert.match(storeSource, /importProductMetadataExport[\s\S]*database\.transaction/);
+  assert.match(storeSource, /syncFaireProductSources[\s\S]*database\.transaction/);
+  assert.match(storeSource, /pg_advisory_xact_lock/);
   assert.match(schemaSource, /drizzle-orm\/pg-core/);
   assert.match(databaseSource, /drizzle-orm\/node-postgres/);
-  assert.doesNotMatch(`${schemaSource}\n${databaseSource}\n${storeSource}`, /cloudflare:workers|D1Database|drizzle-orm\/d1/);
+  assert.doesNotMatch(
+    `${schemaSource}\n${databaseSource}\n${storeSource}`,
+    /cloudflare:workers|D1Database|drizzle-orm\/d1/,
+  );
 });

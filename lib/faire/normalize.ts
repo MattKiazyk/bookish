@@ -6,6 +6,7 @@ import type {
   ImportedOrderItem,
   ImportedRetailer,
   FaireProductSource,
+  FaireProductVariantSource,
 } from "./types";
 
 type UnknownRecord = Record<string, unknown>;
@@ -593,6 +594,52 @@ export function normalizeFaireProduct(
   ]);
   const images = firstValue(product, ["images"]);
   const firstImage = Array.isArray(images) ? asRecord(images[0]) : null;
+  const rawVariants = firstValue(product, ["variants", "product_variants", "productVariants"]);
+  const variantsById = new Map<string, Omit<FaireProductVariantSource, "isDefault">>();
+
+  if (Array.isArray(rawVariants)) {
+    for (const [position, rawVariant] of rawVariants.entries()) {
+      const variant = asRecord(rawVariant);
+      const variantId = readString(variant, ["id", "variant_id", "variantId"]);
+      if (!variantId || variantsById.has(variantId)) {
+        continue;
+      }
+
+      const options = firstValue(variant, ["options"]);
+      const optionValues = Array.isArray(options)
+        ? options.flatMap((rawOption) => {
+            const value = readString(asRecord(rawOption), ["value"]);
+            return value ? [value] : [];
+          })
+        : [];
+      const variantName =
+        readString(variant, ["name", "title"]) ??
+        (optionValues.length > 0
+          ? optionValues.join(" / ")
+          : `Variant ${position + 1}`);
+
+      variantsById.set(variantId, {
+        variantId,
+        variantName,
+        position,
+      });
+    }
+  }
+
+  const variants: FaireProductVariantSource[] =
+    variantsById.size === 0
+      ? [
+          {
+            variantId: `default:${productId}`,
+            variantName: "Default",
+            position: 0,
+            isDefault: true,
+          },
+        ]
+      : Array.from(variantsById.values()).map((variant) => ({
+          ...variant,
+          isDefault: variantsById.size === 1,
+        }));
 
   return {
     productId,
@@ -605,6 +652,7 @@ export function normalizeFaireProduct(
     ]),
     productType: readString(taxonomyType, ["name"]),
     productImageUrl: readString(firstImage, ["url", "image_url", "imageUrl"]),
+    variants,
   };
 }
 

@@ -28,6 +28,10 @@ export async function POST(request: Request): Promise<Response> {
         products,
         colors,
         synced: feed.products.length,
+        variantsSynced: feed.products.reduce(
+          (total, product) => total + product.variants.length,
+          0,
+        ),
         pageCount: feed.pageCount,
         syncedAt: feed.loadedAt,
       },
